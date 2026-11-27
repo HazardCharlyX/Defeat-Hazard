@@ -20,9 +20,9 @@ sigue más abajo. La versión anterior (Defeat-Hazard v1) se conserva en la rama
 |---|---|
 | *(ninguna)* | Perfil Series X, 2560x1440, DLSS Calidad, sin límite de fps |
 | `-Dlss off` / `dlaa` / `balanced` / `performance` | El escalado propio del juego, u otro modo de DLSS |
-| `-Res 1080to1440` | Escena a 1920x1080 escalada a 2560x1440 (más fps) |
-| `-SeriesS` | Perfil Series S: 1280x720 internos, más rápido y más suave |
-| `-Fast` | Traducción de listas más rápida (`VICTORY_EXACT_FAST` + `VICTORY_REFRESH_WAIT_ALL`; en pruebas) |
+| `-Res 1080to1440` | Escena a 1920x1080 escalada por el juego a 2560x1440 (solo con `-Dlss off`; con DLSS manda el modo de DLSS) |
+| `-SeriesS` | Perfil Series S: salida 1920x1080, 1280x720 internos, más suave |
+| `-Fast` | Barrido amortizado de copias exactas (`VICTORY_EXACT_FAST` + `VICTORY_REFRESH_WAIT_ALL`). En esta base no gana nada (ver Resultados) |
 | `-Build diag -Timeline 180` | Traza 3 frames desde el segundo 180 (`%LOCALAPPDATA%\defeat\timeline.json` y `.txt`) |
 | `-More @{VICTORY_X='1'}` | Añade o cambia cualquier interruptor |
 
@@ -38,10 +38,36 @@ quedan para el juego. DLSS Super Resolution sí funciona.
 - **La carrera de las caras negras**: el refresco de la copia propia de una vista de buffer
   (`shadow::exact`) leía la memoria del juego antes de que llegaran las escrituras de la GPU hechas a
   través de otra copia de los mismos bytes. Ahora espera a esas escrituras (`host.rs`, `blocked_by`).
-- **Traducción de listas más rápida** (`-Fast`): el barrido de copias exactas, que serializaba los 12
-  hilos de traducción tras un único lock (`ExecuteIndirect` a unos 2 ms por llamada), deja de hacerse en
-  cada fallo y crea los buffers fuera del lock (52 a 18 µs por llamada en las pruebas).
+- **Barrido amortizado de copias exactas** (`-Fast`): en la v1, el barrido de copias exactas serializaba
+  los 12 hilos de traducción tras un único lock (`ExecuteIndirect` a unos 2 ms por llamada); con `-Fast`
+  deja de hacerse en cada fallo y los buffers se crean fuera del lock (52 a 18 µs por llamada en la v1).
+  Esta base ya traduce a unos 7,5 µs por llamada sin él, así que queda como opción.
 - El lanzador `Defeatv2-RTX3080.cmd` para la RTX 3080 y el nombre en ventana, mensajes y hilos.
+
+## Resultados en una RTX 3080
+
+Un mismo PC: GeForce RTX 3080 (10 GB), Intel i7-12700F (20 hilos), 32 GB de RAM, Windows 11. La build
+v1.0.2.1 del juego. Cifras del propio contador de la capa, tomadas de los logs de cada partida, en las
+escenas pesadas (cárcel, taller, barco: más de 1.500 draws por frame).
+
+| Versión | Configuración | Traducción de listas | fps en escenas pesadas |
+|---|---|---|---|
+| Defeat-Hazard v1, de partida | Series S, 1080p, sin DLSS | ~52 µs por llamada (3,6 s de CPU por frame) | 2-5 (170-535 ms por frame) |
+| v1 con el arreglo del lock (`-Fast`) | Series S, 1080p | ~18 µs | 7-12, 13 en zonas ligeras |
+| v1 con el código original de `exact` (sin `-Fast`) | Series S, 1080p | ~47 µs | 4-5, 11 en zonas ligeras |
+| **Defeatv2-Hazard** | **Series X, 2560x1440, DLSS Calidad** | **~7,5 µs** | **~18 de media, picos de 24** |
+| Defeatv2-Hazard | Series X, 2560x1440, DLSS Rendimiento (escena 1280x720) | ~7,3 µs | ~17 de media, picos de 28 |
+| Defeatv2-Hazard con `-Fast` | Series X, 2560x1440, DLSS Equilibrado | ~7,3 µs | ~15 de media, picos de 24 |
+
+Lo que dicen:
+
+- **De 2-5 a unos 18 fps** en las mismas escenas, y a mayor resolución: 2560x1440 con DLSS en lugar de
+  1080p sin él.
+- **El límite es la CPU, no la tarjeta**: bajar la escena de 1706x960 (Calidad) a 1280x720 (Rendimiento)
+  no sube la media. DLSS Calidad da mejor imagen prácticamente gratis.
+- **Las caras negras** venían de la carrera entre copias de los mismos bytes; el arreglo está siempre
+  activo. Con el ray tracing del juego (`VICTORY_BVH_BUILDER=1`) la imagen sigue rota en NVIDIA y cuesta
+  55-100 ms de GPU por frame: mejor dejarlo apagado.
 
 ---
 
