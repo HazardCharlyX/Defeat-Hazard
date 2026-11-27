@@ -1091,6 +1091,18 @@ fn create() -> windows::core::Result<Host> {
             );
         }
         tracing::info!("host D3D12 device ready");
+        // Said once here rather than only as one refusal per pipeline
+        // (#168): without these flags nothing the title draws is made.
+        if let Some(why) =
+            crate::pipeline::host::runtime_refuses(crate::pipeline::host::DIRECTLY_INDEXED)
+        {
+            tracing::error!(
+                %why,
+                "the D3D12 runtime refuses directly indexed descriptor heaps (shader model 6.6), \
+                 so every host pipeline will be refused; Windows 10's in-box runtime does this, \
+                 and only a newer D3D12 runtime (the Agility SDK) takes them"
+            );
+        }
         Ok(Host {
             device,
             queue,
@@ -3122,6 +3134,18 @@ fn log_blame(frames: f64) {
     }
 }
 
+/// `VICTORY_REFRESH_WAIT_ALL=1`: [`blocked_by`] holds back the refresh of
+/// any copy over bytes other copies' flights may be writing, not only of a
+/// buffer view's own copy (off by default: measuring what it costs).
+fn refresh_wait_all() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_REFRESH_WAIT_ALL").is_some_and(|v| v == "1");
+        tracing::info!(on, "refreshes of any copy wait for other copies' flights (VICTORY_REFRESH_WAIT_ALL)");
+        on
+    })
+}
+
 /// Whether flights that write `written` stop a read of `len` bytes at `src`.
 fn read_blocked(written: &[(usize, usize)], src: usize, len: usize) -> bool {
     touches(written, src, src + len) && !fill_is_titles(src, len)
@@ -3193,6 +3217,27 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
                         return Some(WHY_READ);
                     }
                 },
+                // A buffer view's own copy reads title bytes that other
+                // copies' shaders may be writing: those writes reach it only
+                // once landed, and no flight of its own keeps its refresh off
+                // them (`Shadow::merge_under_writes` covers a copy's own).
+                // Read before they land, it showed what the title had
+                // before: faces dark in every scene once translation ran
+                // ahead (2026-11-27, `VICTORY_EXACT_FAST`).
+                // (`VICTORY_REFRESH_WAIT_ALL=1`: any copy, not only those:
+                // two copies of other kinds may hold the same bytes too.)
+                Step::Refresh(shadow, at, len)
+                    if (shadow.is_exact() || refresh_wait_all())
+                        && touches(written, *at, *at + *len)
+                        && !shadow.writes_pending_in(*at, *at + *len) =>
+                {
+                    if count {
+                        LATE_STATS[15].fetch_add(1, Ordering::Relaxed);
+                        #[cfg(feature = "diagnostics")]
+                        blame("a buffer view's own copy", written, *at, *len);
+                    }
+                    return Some(WHY_READ);
+                }
                 Step::Refresh(..) | Step::GpuWrite(..) | Step::Host(..) => {}
             }
         }
@@ -6654,14 +6699,18 @@ impl HostList {
         wanted: u32,
     ) -> Option<(&'static ID3D12Resource, u32)> {
         let copy = crate::resource::host_copy(resource)?;
+        let before = self.track_texture(&copy, legal_for(copy.flags(), wanted))?;
         // SAFETY: as in `crate::resource::host_resource`; the list's states
         // hold the copy from here on.
         let texture: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&copy.texture) };
-        let wanted = legal_for(copy.flags(), wanted);
+        Some((texture, before))
+    }
+
+    fn track_texture(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) -> Option<u32> {
         let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
-        match states.entry(std::sync::Arc::as_ptr(&copy) as usize) {
+        match states.entry(std::sync::Arc::as_ptr(copy) as usize) {
             std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert((wanted, wanted, copy));
+                v.insert((wanted, wanted, copy.clone()));
                 self.changed_something();
                 None
             }
@@ -6670,7 +6719,7 @@ impl HostList {
                 if before != wanted {
                     self.changed_something();
                 }
-                (before != wanted).then_some((texture, before))
+                (before != wanted).then_some(before)
             }
         }
     }
@@ -6680,29 +6729,21 @@ impl HostList {
     /// records the barrier: for textures that are not a title resource's
     /// host copy (colour twins) and for the copies between the two.
     fn settle(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) {
-        let wanted = legal_for(copy.flags(), wanted);
         self.changed_something();
-        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
-        let before = match states.entry(std::sync::Arc::as_ptr(copy) as usize) {
-            std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert((wanted, wanted, copy.clone()));
-                None
-            }
-            std::collections::hash_map::Entry::Occupied(mut o) => {
-                let before = std::mem::replace(&mut o.get_mut().1, wanted);
-                (before != wanted).then_some(before)
-            }
-        };
-        drop(states);
-        if let Some(before) = before {
-            let barrier = transition(
-                &copy.texture,
-                D3D12_RESOURCE_STATES(before as i32),
-                D3D12_RESOURCE_STATES(wanted as i32),
-            );
-            // SAFETY: an open list and a live texture.
-            unsafe { self.list.ResourceBarrier(&[barrier]) };
-        }
+        let _ = self.settle_texture(copy, wanted);
+    }
+
+    pub(crate) fn settle_texture(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) -> Option<u32> {
+        let wanted = legal_for(copy.flags(), wanted);
+        let before = self.track_texture(copy, wanted)?;
+        let barrier = transition(
+            &copy.texture,
+            D3D12_RESOURCE_STATES(before as i32),
+            D3D12_RESOURCE_STATES(wanted as i32),
+        );
+        // SAFETY: the list holds this copy and tracked its previous state.
+        unsafe { self.list.ResourceBarrier(&[barrier]) };
+        Some(before)
     }
 
     /// A use of title texture `resource` about to be recorded, if it is a

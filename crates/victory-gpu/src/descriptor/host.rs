@@ -53,38 +53,23 @@ impl Slots {
         }
     }
 
-    /// The set slots selected by the same mask in each 64-slot word, in order.
-    fn all(&self, mask: u64) -> Vec<u32> {
-        let mut out = Vec::new();
-        for (n, bits) in self.0.iter().enumerate() {
-            Self::of(n, bits.load(std::sync::atomic::Ordering::Acquire) & mask, &mut out);
-        }
-        out
-    }
-
-    /// One part of a round-robin scan. The pattern repeats at every word boundary.
-    fn part<const PARTS: u32>(&self, part: u32) -> Vec<u32> {
-        const { assert!(PARTS > 0 && u64::BITS % PARTS == 0) };
-        if part >= PARTS {
-            return Vec::new();
-        }
-        let mask = (part..u64::BITS)
-            .step_by(PARTS as usize)
-            .fold(0, |mask, bit| mask | (1 << bit));
-        self.all(mask)
-    }
-
-    /// All of them, and none is left.
-    fn take(&self) -> Vec<u32> {
+    /// Drain dirty bits before sampling live slots. A concurrent change is either
+    /// seen here or remains pending for the next sweep.
+    fn sweep(&self, changes: &Self, mask: u64) -> Vec<u32> {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         let mut out = Vec::new();
-        for (n, bits) in self.0.iter().enumerate() {
-            if bits.load(Acquire) != 0 {
-                Self::of(n, bits.swap(0, AcqRel), &mut out);
-            }
+        for (n, (live, dirty)) in self.0.iter().zip(&changes.0).enumerate() {
+            let changed = if dirty.load(Acquire) == 0 { 0 } else { dirty.swap(0, AcqRel) };
+            let periodic = if mask == 0 { 0 } else { live.load(Acquire) & mask };
+            Self::of(n, periodic | (changed & !mask), &mut out);
         }
         out
     }
+}
+
+pub(crate) fn sweep_mask<const PARTS: u32>(part: u32) -> u64 {
+    const { assert!(PARTS > 0 && u64::BITS % PARTS == 0) };
+    (part..u64::BITS).step_by(PARTS as usize).fold(0, |mask, bit| mask | (1 << bit))
 }
 
 /// The record each slot of a heap was last made from, and a lock for every
@@ -2656,20 +2641,8 @@ impl HostHeap {
     }
 
     /// The title slots that hold buffer views.
-    pub(crate) fn buffer_slots(&self) -> Vec<u32> {
-        self.buffers.all(u64::MAX)
-    }
-
-    /// Of [`HostHeap::buffer_slots`], those of one of `PARTS` parts: every
-    /// slot is in the same part each time.
-    pub(crate) fn buffer_slots_of<const PARTS: u32>(&self, part: u32) -> Vec<u32> {
-        self.buffers.part::<PARTS>(part)
-    }
-
-    /// The title slots whose buffer view was written, or went, since the
-    /// last call.
-    pub(crate) fn buffer_changes(&self) -> Vec<u32> {
-        self.changed.take()
+    pub(crate) fn buffer_sweep_slots(&self, mask: u64) -> Vec<u32> {
+        self.buffers.sweep(&self.changed, mask)
     }
 
     /// Records what title slot `index` now holds for shaders that pick
@@ -6005,7 +5978,7 @@ mod tests {
         let Some(heap) = HostHeap::new(false, 8) else {
             return; // no host GPU
         };
-        let marked = |slot: u32| heap.spanned.all(u64::MAX).contains(&slot);
+        let marked = |slot: u32| heap.spanned.has(slot);
         let at = 0x7fed_0000_0000u64;
         let view = |address: u64, width: u32| {
             let mut desc = [0u32; 16];
@@ -6026,7 +5999,7 @@ mod tests {
         assert!(heap.note_buffer(2, None, false).is_empty());
         let spans = heap.placed.lock().unwrap();
         assert!(spans.by_slot.is_empty() && spans.by_start.is_empty() && spans.first.is_empty());
-        assert!(heap.spanned.all(u64::MAX).is_empty());
+        assert!(heap.spanned.0.iter().all(|word| word.load(std::sync::atomic::Ordering::Acquire) == 0));
     }
 
     #[test]
@@ -6035,26 +6008,30 @@ mod tests {
         for slot in [199, 0, 64, 63, 130, 64] {
             set.put(slot);
         }
-        assert_eq!(set.all(u64::MAX), [0, 63, 64, 130, 199]);
-        assert_eq!(set.part::<2>(0), [0, 64, 130]);
+        let changes = Slots::new(200);
+        assert_eq!(set.sweep(&changes, u64::MAX), [0, 63, 64, 130, 199]);
+        assert_eq!(set.sweep(&changes, sweep_mask::<2>(0)), [0, 64, 130]);
         assert!(set.remove(64) && !set.remove(64) && !set.remove(5));
-        assert_eq!(set.take(), [0, 63, 130, 199]);
-        assert!(set.take().is_empty());
+        for slot in [0, 64, 131, 199] {
+            changes.put(slot);
+        }
+        assert_eq!(set.sweep(&changes, sweep_mask::<2>(1)), [0, 63, 64, 199]);
+        assert!(set.sweep(&changes, 0).is_empty());
     }
 
     #[test]
     fn spread_scan_visits_each_live_slot_in_its_original_part() {
         let set = Slots::new(201);
+        let changes = Slots::new(201);
         let live: Vec<u32> = (0..201).filter(|slot| slot % 5 != 2).collect();
         for &slot in &live {
             set.put(slot);
         }
         for part in 0..16 {
             let expected: Vec<_> = live.iter().copied().filter(|slot| slot % 16 == part).collect();
-            assert_eq!(set.part::<16>(part), expected);
+            assert_eq!(set.sweep(&changes, sweep_mask::<16>(part)), expected);
         }
-        assert!(set.part::<16>(16).is_empty());
-        assert_eq!(set.take(), live);
+        assert_eq!(set.sweep(&changes, u64::MAX), live);
     }
 
     /// A slot a draw read through a table leaves the queue; the title's

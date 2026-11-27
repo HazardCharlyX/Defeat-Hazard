@@ -37,6 +37,7 @@ pub(crate) struct Pending {
     /// Taken by a worker from [`Queue::slow`].
     was_slow: AtomicBool,
     made: OnceLock<Option<HostPipeline>>,
+    completion: (Mutex<()>, Condvar),
     /// What identifies it across runs (shader containers and state), and
     /// whether a draw or dispatch has requested it yet.
     key: String,
@@ -66,6 +67,7 @@ impl Pending {
             queue_state: AtomicU8::new(NOT_QUEUED),
             was_slow: AtomicBool::new(false),
             made: OnceLock::new(),
+            completion: (Mutex::new(()), Condvar::new()),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
         }
@@ -91,10 +93,14 @@ impl Pending {
                 super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
                 made
             };
-            let _ = self.made.set(made);
+            self.finish(made);
         }
-        let (lock, done) = &DONE;
+    }
+
+    fn finish(&self, made: Option<HostPipeline>) {
+        let (lock, done) = &self.completion;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.made.set(made);
         done.notify_all();
     }
 }
@@ -301,16 +307,11 @@ fn lost(slot: usize) {
             let _ = writeln!(f, "{} ended the compiler in a run: {:?}", p.key, p.shaders);
         }
     }
-    let _ = p.made.set(None);
+    p.finish(None);
     if p.was_slow.swap(false, Ordering::Relaxed) {
         let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         queue.slow_now = queue.slow_now.saturating_sub(1);
         AVAILABLE.notify_all();
-    }
-    {
-        let (lock, done) = &DONE;
-        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        done.notify_all();
     }
     if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
         drained();
@@ -348,9 +349,6 @@ pub(crate) fn hashes(p: &Pending) -> String {
     let hashes: Vec<&str> = p.shaders.iter().map(|s| s.hash.as_str()).collect();
     hashes.join("+")
 }
-
-/// Signalled whenever a worker has made a pipeline.
-static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
 /// Waiting allowed per title frame, over all threads.
 fn wait_budget() -> Duration {
@@ -460,7 +458,7 @@ fn wait(p: &Pending, frame: u64) {
     }
     let waiting = crate::timeline::span("pipeline: first use waits for a host pipeline");
     let started = Instant::now();
-    let (lock, done) = &DONE;
+    let (lock, done) = &p.completion;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
     while p.made.get().is_none() {
         let rest = left.saturating_sub(started.elapsed());

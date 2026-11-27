@@ -638,7 +638,7 @@ impl<T> HeapRanges<T> {
     }
 
     /// Forgets the slots of one of `parts` parts
-    /// (`HostHeap::buffer_slots_of`).
+    /// before the periodic sweep replaces its live ranges.
     fn forget_part(&mut self, part: u32, parts: u32) {
         self.0.iter_mut().skip(part as usize).step_by(parts as usize).for_each(|r| *r = None);
     }
@@ -866,21 +866,19 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     // before its memory had a host copy is only made then.
     let mut kept = host.buffer_sweep.lock().unwrap_or_else(|e| e.into_inner());
     let BufferSweep { passes, ranges, unwatched } = &mut *kept;
-    let changed = host.buffer_changes();
     let all = *passes == 0 || (*passes % HEAP_ROUND == 0 && !heap_spread());
-    let slots = if all {
+    let mask = if all {
         ranges.0.clear();
-        host.buffer_slots()
+        u64::MAX
     } else if heap_spread() {
         // The written ones, and this pass's part of the others.
         let (part, parts) = ((*passes % HEAP_ROUND) as u32, HEAP_ROUND as u32);
         ranges.forget_part(part, parts);
-        let mut slots = host.buffer_slots_of::<{ HEAP_ROUND as u32 }>(part);
-        slots.extend(changed);
-        slots
+        crate::descriptor::host::sweep_mask::<{ HEAP_ROUND as u32 }>(part)
     } else {
-        changed
+        0
     };
+    let slots = host.buffer_sweep_slots(mask);
     *passes += 1;
     // Whether the device was there before the pass: a view that removes
     // it is named below.

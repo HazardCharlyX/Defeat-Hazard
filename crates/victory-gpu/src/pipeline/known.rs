@@ -284,8 +284,7 @@ pub fn seal(dir: &Path, which: &[usize]) -> (usize, u64) {
             entries.push(bytes.to_vec());
         }
     });
-    // Pre-read all referenced shader containers once so worker threads never contend on I/O.
-    let mut containers: HashMap<[u8; 32], Vec<u8>> = HashMap::new();
+    let mut shaders = HashMap::new();
     for entry in &entries {
         if let Some((&count, mut rest)) = entry.get(16..).and_then(|s| s.split_first()) {
             for _ in 0..count {
@@ -295,13 +294,12 @@ pub fn seal(dir: &Path, which: &[usize]) -> (usize, u64) {
                 rest = after;
                 let mut hash = [0u8; 32];
                 hash.copy_from_slice(&head[1..]);
-                if !containers.contains_key(&hash)
+                if !shaders.contains_key(&hash)
                     && let Some(&(_, at, len)) = places.get(&hash)
+                    && let Some(stage) = STAGES.get(usize::from(head[0]))
+                    && let Some(shader) = read_shader(&mut file, at, len, stage)
                 {
-                    let mut bytes = vec![0u8; len as usize];
-                    if file.seek(SeekFrom::Start(at)).is_ok() && file.read_exact(&mut bytes).is_ok() {
-                        containers.insert(hash, bytes);
-                    }
+                    shaders.insert(hash, shader);
                 }
             }
         }
@@ -322,7 +320,7 @@ pub fn seal(dir: &Path, which: &[usize]) -> (usize, u64) {
                     let Some(entry) = entries.get(i) else {
                         break;
                     };
-                    let mut read = |hash: &[u8; 32]| containers.get(hash).cloned();
+                    let mut read = |hash: &[u8; 32], stage| shaders.get(hash).filter(|s| s.stage == stage).cloned();
                     if parse(entry, &mut read)
                         .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
                         .is_some()
@@ -370,12 +368,15 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
             entries.insert(n, bytes.to_vec());
         }
     });
-    let mut read = |hash: &[u8; 32]| {
+    let mut shaders = HashMap::<[u8; 32], Arc<Shader>>::new();
+    let mut read = |hash: &[u8; 32], stage| {
+        if let Some(shader) = shaders.get(hash) {
+            return (shader.stage == stage).then(|| shader.clone());
+        }
         let &(_, at, len) = places.get(hash)?;
-        let mut bytes = vec![0; len as usize];
-        file.seek(SeekFrom::Start(at)).ok()?;
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
+        let shader = read_shader(&mut file, at, len, stage)?;
+        shaders.insert(*hash, shader.clone());
+        Some(shader)
     };
     for n in which {
         let Some(entry) = entries.get(n) else { continue };
@@ -388,10 +389,17 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
     }
 }
 
+fn read_shader(file: &mut std::fs::File, at: u64, len: u32, stage: &'static str) -> Option<Arc<Shader>> {
+    let mut bytes = vec![0; len as usize];
+    file.seek(SeekFrom::Start(at)).ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(super::shader(stage, &bytes))
+}
+
 #[allow(clippy::type_complexity)]
 fn parse(
     entry: &[u8],
-    read: &mut impl FnMut(&[u8; 32]) -> Option<Vec<u8>>,
+    read: &mut impl FnMut(&[u8; 32], &'static str) -> Option<Arc<Shader>>,
 ) -> Option<(Vec<Arc<Shader>>, Option<Box<GraphicsState>>)> {
     let mut rest = entry.get(16..)?;
     let (&count, after) = rest.split_first()?;
@@ -402,7 +410,7 @@ fn parse(
         rest = after;
         let mut hash = [0; 32];
         hash.copy_from_slice(&head[1..]);
-        shaders.push(super::shader(STAGES.get(usize::from(head[0]))?, &read(&hash)?));
+        shaders.push(read(&hash, STAGES.get(usize::from(head[0]))?)?);
     }
     let (&graphics, rest) = rest.split_first()?;
     let g = match graphics {

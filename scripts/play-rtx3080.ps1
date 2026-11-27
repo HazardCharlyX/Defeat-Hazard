@@ -16,6 +16,8 @@
 #   .\Defeat-RTX3080.cmd -Safe               # Conservative diagnostic fallback mode
 #   .\Defeat-RTX3080.cmd -Accounting         # Enable VRAM/texture residency accounting
 #   .\Defeat-RTX3080.cmd -NoLog              # Disable automatic saving to last-run.log
+#   .\Defeat-RTX3080.cmd -Kbm                # GTA V PC-style keyboard + mouse (F2 or ~ locks mouse look)
+#   .\Defeat-RTX3080.cmd -Timeline 180       # Trace 3 frames from second 180 (diag build): timeline.json + .txt next to last-run.log
 #   .\Defeat-RTX3080.cmd -ForceBuild         # Force cargo build even if Rust sources did not change
 #   .\Defeat-RTX3080.cmd VICTORY_FOO=1       # Pass any runtime switch override from CMD or PowerShell
 [CmdletBinding(PositionalBinding = $false)]
@@ -35,6 +37,8 @@ param(
     [switch]$Accounting,
     [switch]$SaveLog,
     [switch]$NoLog,
+    [int]$Timeline = 0,
+    [switch]$Kbm,
     [switch]$NoBuild,
     [switch]$ForceBuild,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
@@ -150,6 +154,7 @@ $settings = @{
     VICTORY_DISPLAY_MODE          = $Res
     VICTORY_FRAME_INTERVAL_MS     = '16.667'
     VICTORY_RESIDENCY             = '1'
+    VICTORY_LOCAL_VRAM_MIB        = '8106'
     VICTORY_CARD_BUFFERS_MIN_KB   = '64'
     VICTORY_CARD_BUFFERS_MB       = '1408'
     VICTORY_CARD_REHASH_RUNS      = '1'
@@ -177,7 +182,7 @@ $settings = @{
     VICTORY_AMBIENT_AIR           = '1.5'
     VICTORY_D3D12_DRED            = 'light'
     VICTORY_PIPELINE_BOOK         = '1'
-    VICTORY_WAVE_WIDE_ONLY        = '5dc3b25986622949,6f225b641c5b0708'
+    VICTORY_WAVE_WIDE_ONLY        = '5dc3b25986622949,6f225b641c5b0708,17af85f170e66f30,477b52e73ddeb6f2,8b437ab61d8008fe,a10179ab7eda0dc3'
 }
 
 if ($Console -eq 'series-x' -or $Res -ne '1920x1080') {
@@ -211,6 +216,21 @@ if ($RayTracing) {
 
 if ($Accounting) {
     $settings.VICTORY_CARD_ACCOUNTING = '1'
+}
+
+if ($Kbm) {
+    $settings.VICTORY_KBM_GTA = '1'
+}
+
+if ($Timeline -gt 0) {
+    if ($Build -ne 'diag') {
+        Write-Host " [WARN] -Timeline necesita el build diag (diagnostics); se ignora." -ForegroundColor DarkYellow
+    } else {
+        $traceDir = Join-Path $env:LOCALAPPDATA 'defeat'
+        if (-not (Test-Path -LiteralPath $traceDir)) { New-Item -ItemType Directory -Path $traceDir -Force | Out-Null }
+        # <from s>,<frames>,<file>: a Chrome/Perfetto trace plus a .txt summary of each frame's waits.
+        $settings.VICTORY_TIMELINE = "$Timeline,3,$(Join-Path $traceDir 'timeline.json')"
+    }
 }
 
 if ($More -is [System.Collections.IDictionary]) {

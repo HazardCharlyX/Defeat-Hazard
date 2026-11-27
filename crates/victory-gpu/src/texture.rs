@@ -144,6 +144,7 @@ static STAGING: Mutex<Option<HashMap<usize, Arc<Staging>>>> = Mutex::new(None);
 /// it out for a copy (the same bytes: the texels are as wide), the written
 /// texture's layout first.
 struct Through {
+    textures: [u64; 2],
     buffer: ID3D12Resource,
     parts: Vec<(
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
@@ -173,26 +174,40 @@ static THROUGH: Mutex<Option<HashMap<usize, Arc<Through>>>> = Mutex::new(None);
 /// as [`upload`] does. False if the copy cannot be made: the caller fills
 /// the texture from title memory, as before.
 pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
+    use windows::core::Interface;
     const TARGET_OR_UNORDERED: u32 = 0x4 | 0x8;
     const COPY_DEST: u32 = 0x400;
     const COPY_SOURCE: u32 = 0x800;
     // (All of its levels: the copy is level by level.)
     crate::resource::want_level(placed, 0);
-    let (Some(to), Some(from)) = (
-        crate::resource::host_resource(placed),
-        crate::resource::host_resource(source),
+    let (Some(destination), Some(origin)) = (
+        crate::resource::host_copy(placed),
+        crate::resource::host_copy(source),
     ) else {
         return false;
     };
+    let (to, from) = (&destination.texture, &origin.texture);
+    let textures = [origin.serial, destination.serial];
     let Some(host) = host() else { return false };
     let through = {
         let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
         let map = map.get_or_insert_with(HashMap::new);
         match map.get(&(placed as usize)) {
-            Some(through) => through.clone(),
-            None => {
+            Some(through) if through.textures == textures => through.clone(),
+            _ => {
                 // SAFETY: live textures.
                 let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
+                if [of_from, of_to].iter().any(|d| {
+                    let mut info = D3D12_FEATURE_DATA_FORMAT_INFO { Format: d.Format, ..Default::default() };
+                    // SAFETY: FORMAT_INFO takes this structure as input and output.
+                    let query = unsafe { host.device.CheckFeatureSupport(
+                        D3D12_FEATURE_FORMAT_INFO, std::ptr::from_mut(&mut info).cast(), std::mem::size_of_val(&info) as u32,
+                    ) };
+                    d.SampleDesc.Count != 1 || d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+                        || query.is_err() || info.PlaneCount != 1
+                }) {
+                    return false;
+                }
                 // Levels times layers (a volume's slices are one part).
                 let count = |d: &D3D12_RESOURCE_DESC| {
                     let layers = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
@@ -209,6 +224,8 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                 let mut rows = [(); 2]
                     .map(|()| vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); parts as usize]);
                 let mut bytes = [0u64; 2];
+                let mut row_sizes = [(); 2].map(|()| vec![0u64; parts as usize]);
+                let mut row_counts = [(); 2].map(|()| vec![0u32; parts as usize]);
                 // SAFETY: plain queries; the out pointers are ours and
                 // hold `parts` layouts each.
                 unsafe {
@@ -218,8 +235,8 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                         parts,
                         0,
                         Some(rows[0].as_mut_ptr()),
-                        None,
-                        None,
+                        Some(row_counts[0].as_mut_ptr()),
+                        Some(row_sizes[0].as_mut_ptr()),
                         Some(&mut bytes[0]),
                     );
                     host.device.GetCopyableFootprints(
@@ -228,8 +245,8 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                         parts,
                         0,
                         Some(rows[1].as_mut_ptr()),
-                        None,
-                        None,
+                        Some(row_counts[1].as_mut_ptr()),
+                        Some(row_sizes[1].as_mut_ptr()),
                         Some(&mut bytes[1]),
                     );
                 }
@@ -239,7 +256,8 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                         && (fa.Width, fa.Height, fa.Depth, fa.RowPitch)
                             == (fb.Width, fb.Height, fb.Depth, fb.RowPitch)
                 });
-                if bytes[0] == 0 || bytes[0] != bytes[1] || !alike {
+                if matches!(bytes[0], 0 | u64::MAX) || bytes[0] != bytes[1]
+                    || row_sizes[0] != row_sizes[1] || row_counts[0] != row_counts[1] || !alike {
                     return false;
                 }
                 let Some(buffer) = host.uav_buffer(bytes[0]) else {
@@ -263,6 +281,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                 );
                 let [of_written, of_read] = rows;
                 let through = Arc::new(Through {
+                    textures,
                     buffer,
                     parts: of_written.into_iter().zip(of_read).collect(),
                 });
@@ -271,26 +290,16 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             }
         }
     };
-    let first = list.first_use(placed as usize);
+    let first = list.first_use(through.buffer.as_raw() as usize);
     // The source's first use in the list records nothing (its prelude
     // brings it to the state); a use in another way since the last copy
     // shows as a change of state.
-    let before = list.transition(source, COPY_SOURCE).map(|(texture, before)| {
-        let state = crate::host::legal_state(texture, COPY_SOURCE);
-        let barrier = crate::host::transition(
-            texture,
-            D3D12_RESOURCE_STATES(before as i32),
-            D3D12_RESOURCE_STATES(state as i32),
-        );
-        // SAFETY: an open list and a live texture.
-        unsafe { list.list.ResourceBarrier(&[barrier]) };
-        before
-    });
+    let before = list.settle_texture(&origin, COPY_SOURCE);
     if !first && before.is_none() {
         return true;
     }
     card_writes(list, placed, to, None);
-    crate::list::ensure_state(list, placed, COPY_DEST);
+    let _ = list.settle_texture(&destination, COPY_DEST);
     let part = |texture: &ID3D12Resource, index: usize| D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: a borrowed pointer the location never releases.
         pResource: unsafe { std::mem::transmute_copy(texture) },
@@ -339,7 +348,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     if let Some(before) = before
         && before & TARGET_OR_UNORDERED != 0
     {
-        crate::list::ensure_state(list, source, before);
+        let _ = list.settle_texture(&origin, before);
     }
     true
 }

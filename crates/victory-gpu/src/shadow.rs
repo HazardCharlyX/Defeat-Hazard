@@ -91,6 +91,10 @@ pub(crate) struct Shadow {
     card: Option<Card>,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
+    /// A copy of one buffer view's own bytes ([`exact`]): other copies hold
+    /// the same title bytes, and what their shaders write reaches this one
+    /// only through title memory, once landed.
+    exact: bool,
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// as with [`send_changed`] ([`by_address`]).
     changes_only: std::sync::atomic::AtomicBool,
@@ -414,7 +418,7 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     // free, and the copy may go up to the queue's own line.)
     let hundredths = if card_room_kept_on() { 97 } else { 80 };
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 100 * hundredths
+        && used.saturating_add(size) > crate::residency::local_allocation_limit(budget / 100 * hundredths)
     {
         // Said, with the numbers it was decided by: run 193 made 31 copies
         // of 95 and no line named the others. The first 64, then every
@@ -428,7 +432,7 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
                 size >> 10,
                 used >> 20,
                 budget >> 20,
-                (budget / 100 * hundredths) >> 20,
+                crate::residency::local_allocation_limit(budget / 100 * hundredths) >> 20,
                 CARD_BYTES[0].load(Ordering::Relaxed) >> 20,
                 most >> 20,
                 n,
@@ -524,7 +528,7 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     }
     let host = host()?;
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 10 * 8
+        && used.saturating_add(size) > crate::residency::local_allocation_limit(budget / 10 * 8)
     {
         return None;
     }
@@ -560,7 +564,7 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
         return None;
     }
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 10 * 8
+        && used.saturating_add(size) > crate::residency::local_allocation_limit(budget / 10 * 8)
     {
         return None;
     }
@@ -3217,6 +3221,7 @@ impl Shadow {
             },
             card: None,
             window: false,
+            exact: false,
             changes_only: Default::default(),
             mapped: false,
             place: None,
@@ -3646,6 +3651,11 @@ impl Shadow {
         for piece in self.pieces(from, to) {
             kept.0[piece] = false;
         }
+    }
+
+    /// Whether it is a copy of one buffer view's own bytes ([`exact`]).
+    pub(crate) fn is_exact(&self) -> bool {
+        self.exact
     }
 
     /// Whether shaders of a submission not yet copied back may be writing
@@ -5487,7 +5497,9 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         let mb = std::env::var("VICTORY_MEMORY_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
         mb.unwrap_or(4096) << 20
     });
-    let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
+    let room = host.video_memory().is_none_or(|[budget, used, ..]| {
+        used.saturating_add(len) < crate::residency::local_allocation_limit(budget / 100 * 97)
+    });
     let (staging, data) = host.shared_buffer(len)?;
     let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
         host.uav_buffer(len).or_else(|| {
@@ -5671,6 +5683,87 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
         return None;
     }
     EXACT_STATS[0].fetch_add(1, Ordering::Relaxed);
+    if !exact_fast() {
+        return exact_before(address, len, MANY, LATELY);
+    }
+    {
+        let mut guard = EXACT.lock().unwrap_or_else(|e| e.into_inner());
+        let (tick, map) = &mut *guard;
+        *tick += 1;
+        let now = *tick;
+        let many = map.len() >= MANY;
+        if let Some((shadow, used)) = map.get_mut(&(address, len)) {
+            // One the sweep would have let go before this asking (held by
+            // nothing, not asked for lately): made afresh, as when every miss
+            // swept, rather than revived with what the ring held before.
+            let idle = many
+                && *used + LATELY <= now
+                && Arc::strong_count(shadow) == 1
+                && crate::host::references(&shadow.buffer) <= 1;
+            if !idle {
+                *used = now;
+                shadow.used.store(crate::host::moment(), Ordering::Relaxed);
+                return Some(shadow.clone());
+            }
+            map.remove(&(address, len));
+        }
+        // Held by the map alone (no list), its buffer by the copy alone (no
+        // slot shows it), and not asked for lately. Swept only once the map
+        // has doubled since the last sweep: most copies stay held by slots,
+        // and sweeping thousands of them on every miss, under this one lock
+        // every list thread asks through, serialised translation (timeline
+        // 2026-11-27: 2.7 s of waits a frame here, ExecuteIndirect 2 ms a call).
+        let sweep_at = EXACT_SWEEP_AT.load(Ordering::Relaxed).max(MANY);
+        if map.len() >= sweep_at {
+            map.retain(|_, (shadow, used)| {
+                Arc::strong_count(shadow) > 1 || crate::host::references(&shadow.buffer) > 1 || *used + LATELY > now
+            });
+            EXACT_SWEEP_AT.store(map.len().saturating_mul(2).max(MANY), Ordering::Relaxed);
+        }
+    }
+    // Made outside the lock: making and mapping a buffer may wait.
+    let (buffer, data) = host()?.shared_buffer(len.next_multiple_of(256))?;
+    crate::host::name(&buffer, || format!("title view {address:#x}+{len:#x}"));
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    let mut guard = EXACT.lock().unwrap_or_else(|e| e.into_inner());
+    let (tick, map) = &mut *guard;
+    let now = *tick;
+    // Another thread made the same copy meanwhile: its copy is the one (the
+    // buffer just made is let go).
+    if let Some((shadow, used)) = map.get_mut(&(address, len)) {
+        *used = now;
+        shadow.used.store(crate::host::moment(), Ordering::Relaxed);
+        return Some(shadow.clone());
+    }
+    let mut shadow = Shadow::new(buffer, data, gpu, address, len);
+    shadow.exact = true;
+    let shadow = Arc::new(shadow);
+    map.insert((address, len), (shadow.clone(), now));
+    EXACT_STATS[1].fetch_add(1, Ordering::Relaxed);
+    OWN_MADE.fetch_add(1, Ordering::Relaxed);
+    Some(shadow)
+}
+
+/// `VICTORY_EXACT_FAST=1`: [`exact`] swept only once its map has doubled
+/// and its buffers made outside the lock. Faster (translation 52 -> 21 us a
+/// call), but with it faces came out dark in every scene (2026-11-27, the
+/// same scenes right without it): the speed shows a race elsewhere. Off by
+/// default: copies are made as they always were.
+fn exact_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_EXACT_FAST").is_some_and(|v| v == "1");
+        tracing::info!(on, "buffer views' own copies swept lazily, made outside the lock (VICTORY_EXACT_FAST)");
+        on
+    })
+}
+
+/// [`exact`] as it always was: swept on every miss once there are many, the
+/// buffer made under the lock. The sweep's tests run cheapest first (the
+/// same answer: the COM reference count is asked only of copies no list
+/// holds and not asked for lately).
+fn exact_before(address: u64, len: u64, many: usize, lately: u64) -> Option<Arc<Shadow>> {
     let mut guard = EXACT.lock().unwrap_or_else(|e| e.into_inner());
     let (tick, map) = &mut *guard;
     *tick += 1;
@@ -5680,23 +5773,26 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
         shadow.used.store(crate::host::moment(), Ordering::Relaxed);
         return Some(shadow.clone());
     }
-    if map.len() >= MANY {
-        // Held by the map alone (no list), its buffer by the copy alone (no
-        // slot shows it), and not asked for lately.
+    if map.len() >= many {
         map.retain(|_, (shadow, used)| {
-            Arc::strong_count(shadow) > 1 || crate::host::references(&shadow.buffer) > 1 || *used + LATELY > now
+            *used + lately > now || Arc::strong_count(shadow) > 1 || crate::host::references(&shadow.buffer) > 1
         });
     }
     let (buffer, data) = host()?.shared_buffer(len.next_multiple_of(256))?;
     crate::host::name(&buffer, || format!("title view {address:#x}+{len:#x}"));
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-    let shadow = Arc::new(Shadow::new(buffer, data, gpu, address, len));
+    let mut shadow = Shadow::new(buffer, data, gpu, address, len);
+    shadow.exact = true;
+    let shadow = Arc::new(shadow);
     map.insert((address, len), (shadow.clone(), now));
     EXACT_STATS[1].fetch_add(1, Ordering::Relaxed);
     OWN_MADE.fetch_add(1, Ordering::Relaxed);
     Some(shadow)
 }
+
+/// The size of [`EXACT`]'s map at which it is swept next.
+static EXACT_SWEEP_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Copies of single views' bytes made since the start.
 pub(crate) static OWN_MADE: AtomicU64 = AtomicU64::new(0);

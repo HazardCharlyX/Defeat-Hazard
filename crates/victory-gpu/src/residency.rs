@@ -16,6 +16,23 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 
 const MIB: u64 = 1 << 20;
 
+pub(crate) fn local_vram_ceiling() -> Option<u64> {
+    static CEILING: OnceLock<Option<u64>> = OnceLock::new();
+    *CEILING.get_or_init(|| {
+        std::env::var("VICTORY_LOCAL_VRAM_MIB").ok()?.trim().parse::<u64>().ok()
+            .filter(|&mib| mib > 0)?.checked_mul(MIB)
+    })
+}
+
+pub(crate) fn local_allocation_limit(wddm_limit: u64) -> u64 {
+    local_vram_ceiling().map_or(wddm_limit, |cap| cap.min(wddm_limit))
+}
+
+pub(crate) fn local_trim_bytes(budget: u64, used: u64, ceiling: Option<u64>) -> Option<u64> {
+    let high = ceiling?.min(budget);
+    (high > 0 && used >= high).then(|| used - high.saturating_sub(64 * MIB))
+}
+
 /// `VICTORY_RESIDENCY=1`: the memory budgets of this module (off by default).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -193,6 +210,15 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_pressure_follows_the_lower_of_the_profile_and_wddm_limits() {
+        let ceiling = Some(8106 * MIB);
+        assert_eq!(local_trim_bytes(9283 * MIB, 7408 * MIB, ceiling), None);
+        assert_eq!(local_trim_bytes(9283 * MIB, 8106 * MIB, ceiling), Some(64 * MIB));
+        assert_eq!(local_trim_bytes(7900 * MIB, 8000 * MIB, ceiling), Some(164 * MIB));
+        assert_eq!(local_trim_bytes(9283 * MIB, 9200 * MIB, None), None);
+    }
 
     #[test]
     fn bake_and_lookahead_leave_room_for_live_game_allocations() {

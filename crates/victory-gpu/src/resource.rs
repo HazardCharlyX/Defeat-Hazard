@@ -1794,6 +1794,11 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     // (With the tiles of the copies made level by level, whose own bytes
     // count as none: `crate::tiles`.)
     let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
+    if memory.is_some_and(|[budget, used, ..]| {
+        crate::residency::local_trim_bytes(budget, used, crate::residency::local_vram_ceiling()).is_some()
+    }) {
+        return false;
+    }
     if let Some(limit) = limit {
         return filled < limit;
     }
@@ -2167,6 +2172,13 @@ pub(crate) fn let_go_idle() {
             crate::host::vram_keep(budget, used)
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
+    };
+    let (idle_ms, most) = match memory.and_then(|[budget, used, ..]| {
+        crate::residency::local_trim_bytes(budget, used, crate::residency::local_vram_ceiling())
+    }) {
+        Some(trim) if most == u64::MAX && keep => (idle_ms.min(3000), trim),
+        Some(trim) => (idle_ms.min(3000), most.max(trim)),
+        None => (idle_ms, most),
     };
     // For the trail (`crate::host::trail`): how many went, their bytes,
     // and the first one.
