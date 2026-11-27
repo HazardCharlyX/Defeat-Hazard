@@ -1,14 +1,11 @@
 [package]
-name = "defeat-game"
-description = "Defeat-Hazard title layer: container formats, build identities and runtime image patches."
+name = "defeatv2-game"
+description = "Defeatv2-Hazard: Everything specific to the title: its containers, build identities, patches."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-
-[lib]
-name = "victory_game"
 
 [dependencies]
 memchr.workspace = true
@@ -16,3 +13,6 @@ zlib-rs.workspace = true
 
 [lints]
 workspace = true
+
+[lib]
+name = "victory_game"

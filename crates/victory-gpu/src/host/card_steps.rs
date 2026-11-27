@@ -201,6 +201,7 @@ pub(super) fn copied_read(copies: &[Writer], runs: &[&HostList]) -> bool {
                 .iter()
                 .any(|w| w.from < *at + *len && *at < w.to && w.shadow.as_ref().is_none_or(|s| !Arc::ptr_eq(s, shadow))),
             Step::Host(_, (from, to)) => copies.iter().any(|w| w.from < *to && *from < w.to),
+            Step::Plane((at, len), _) => copies.iter().any(|w| w.from < at.saturating_add(*len) && *at < w.to),
             _ => false,
         })
     })
@@ -410,85 +411,6 @@ fn holder(writers: &[Writer], from: usize, to: usize) -> Result<Arc<Shadow>, &'s
     Ok(shadow)
 }
 
-/// Disjoint sub-range of a `Does::Fill` when no single `Shadow` covers all of
-/// `[from, to)` (for example, a 240-byte shader-written constant buffer padded
-/// to 256 bytes for a D3D12 CBV, or a fill whose prefix lies in CPU memory).
-#[derive(Clone)]
-enum Part {
-    Shadow(Arc<Shadow>, usize, usize),
-    Cpu(usize, usize),
-}
-
-fn fill_parts(writers: &[Writer], from: usize, to: usize) -> Result<Vec<Part>, &'static str> {
-    let mut by_shadow: Vec<(Arc<Shadow>, usize, usize)> = Vec::new();
-    for w in writers.iter().filter(|w| meet((w.from, w.to), (from, to))) {
-        let Some(s) = &w.shadow else {
-            return Err("a read-back or a value behind a flight is written there");
-        };
-        if s.in_place() {
-            return Err("no host copy holds all of it");
-        }
-        let (lo, hi) = (w.from.max(from), w.to.min(to));
-        match by_shadow.iter_mut().find(|(existing, ..)| Arc::ptr_eq(existing, s)) {
-            Some((_, a, b)) => {
-                *a = (*a).min(lo);
-                *b = (*b).max(hi);
-            }
-            None => by_shadow.push((s.clone(), lo, hi)),
-        }
-    }
-    if by_shadow.is_empty() {
-        return Err("no host copy holds all of it");
-    }
-    // Single-shadow case (e.g. CBV 256-byte tail padding or untouched CPU prefix):
-    // let the shadow cover its full valid intersection with `[from, to)`.
-    if by_shadow.len() == 1 {
-        let (s, w_lo, w_hi) = by_shadow.pop().unwrap();
-        let (s_start, s_len) = s.span();
-        let lo = from.max(s_start as usize);
-        let hi = to.min((s_start + s_len) as usize);
-        if lo >= hi || w_lo < lo || w_hi > hi {
-            return Err("no host copy holds all of it");
-        }
-        let mut out = Vec::with_capacity(3);
-        if from < lo {
-            out.push(Part::Cpu(from, lo));
-        }
-        out.push(Part::Shadow(s, lo, hi));
-        if hi < to {
-            out.push(Part::Cpu(hi, to));
-        }
-        return Ok(out);
-    }
-    // Multiple shadows: safe and exact whenever their written spans in `[from, to)`
-    // are pairwise disjoint and each lies within its own shadow.
-    for (s, lo, hi) in &by_shadow {
-        let (s_start, s_len) = s.span();
-        if (*lo as u64) < s_start || (*hi as u64) > s_start + s_len {
-            return Err("no host copy holds all of it");
-        }
-    }
-    by_shadow.sort_by_key(|&(_, lo, _)| lo);
-    for pair in by_shadow.windows(2) {
-        if pair[0].2 > pair[1].1 {
-            return Err("flights write it through two host copies");
-        }
-    }
-    let mut out = Vec::with_capacity(by_shadow.len() * 2 + 1);
-    let mut cursor = from;
-    for (s, lo, hi) in by_shadow {
-        if cursor < lo {
-            out.push(Part::Cpu(cursor, lo));
-        }
-        out.push(Part::Shadow(s, lo, hi));
-        cursor = hi;
-    }
-    if cursor < to {
-        out.push(Part::Cpu(cursor, to));
-    }
-    Ok(out)
-}
-
 /// What the steps of `runs` do, and which step each is (its list by address,
 /// its place in it). `written`: what flights may write.
 fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Does>, Vec<(usize, usize)>) {
@@ -519,6 +441,11 @@ fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Does>, Vec<(u
                         asked: touches(written, at, at + len),
                     }
                 }
+                &Step::Plane((at, len), _) => Does::Read {
+                    from: at,
+                    to: at.saturating_add(len),
+                    asked: touches(written, at, at.saturating_add(len)),
+                },
                 &Step::Host(_, (from, to)) if from < to => Does::Read { from, to, asked: false },
                 Step::Refresh(shadow, at, len) => Does::Refresh {
                     shadow: Arc::as_ptr(shadow) as usize,
@@ -591,14 +518,9 @@ fn fill_to(runs: &[&HostList], step: (usize, usize)) -> Option<FillTo> {
     }
 }
 
-enum From {
-    Whole(Arc<Shadow>, usize),
-    Parts(usize, Vec<Part>),
-}
-
 /// A step done on the card.
 struct Op {
-    from: From,
+    from: (Arc<Shadow>, usize),
     len: usize,
     /// Its place in the buffer between.
     at: u64,
@@ -616,16 +538,16 @@ enum To {
 }
 
 /// Records a level of what [`stage`] describes into `list` (open): `reads`
-/// (DEFAULT-heap buffers) and `upload_reads` (UPLOAD-heap scratch buffers that
-/// remain in `GENERIC_READ`) are copied into `between`, then `writes` out of
-/// it. `between` is left readable as constants (and must be so, unless this is
-/// the `first` level), the others in the common state.
+/// are copied into `between` (source, offset in it, offset in `between`,
+/// bytes), then `writes` out of it (destination, offset in it, offset in
+/// `between`, bytes). `between` is left readable as constants (and must be
+/// so, unless this is the `first` level), the others in the common state,
+/// as the submission's lists expect them.
 fn record(
     first: bool,
     list: &ID3D12GraphicsCommandList,
     between: &ID3D12Resource,
     reads: &[(&ID3D12Resource, u64, u64, u64)],
-    upload_reads: &[(&ID3D12Resource, u64, u64, u64)],
     writes: &[(&ID3D12Resource, u64, u64, u64)],
 ) {
     let common = D3D12_RESOURCE_STATE_COMMON;
@@ -663,9 +585,6 @@ fn record(
             list.ResourceBarrier(&[transition(between, constants, dest)]);
         }
         for &(buffer, offset, at, len) in reads {
-            list.CopyBufferRegion(between, at, buffer, offset, len);
-        }
-        for &(buffer, offset, at, len) in upload_reads {
             list.CopyBufferRegion(between, at, buffer, offset, len);
         }
         list.ResourceBarrier(&barriers);
@@ -749,11 +668,8 @@ impl Host {
             }
             (line.written.clone(), copies(&line))
         };
-        let looked = crate::timeline::span("steps on the card: whether in the way");
         blocked_by(&written, runs, false)?;
-        let read = copied_read(&copies, runs);
-        looked.end();
-        let taken = if read {
+        let taken = if copied_read(&copies, runs) {
             Err("a copy done on the card is read through another host copy")
         } else {
             self.take_steps(&written, runs)
@@ -806,22 +722,15 @@ impl Host {
             if len == 0 {
                 return Err("nothing to read");
             }
-            let (from, key) = match held.get(&(src, len)) {
-                Some(from) => (From::Whole(from.clone(), src), Arc::as_ptr(from) as usize),
-                None => match holder(&writers, src, src + len) {
-                    Ok(from) => {
-                        let key = Arc::as_ptr(&from) as usize;
-                        held.insert((src, len), from.clone());
-                        (From::Whole(from, src), key)
-                    }
-                    Err(err) if matches!(does[i], Does::Fill { .. }) && level == 0 => {
-                        let parts = fill_parts(&writers, src, src + len).map_err(|_| err)?;
-                        (From::Parts(src, parts), 0)
-                    }
-                    Err(err) => return Err(err),
-                },
+            let from = match held.get(&(src, len)) {
+                Some(from) => from.clone(),
+                None => {
+                    let from = holder(&writers, src, src + len)?;
+                    held.insert((src, len), from.clone());
+                    from
+                }
             };
-            let place = (key, src, len, level);
+            let place = (Arc::as_ptr(&from) as usize, src, len, level);
             let at = match places.get(&place) {
                 Some(&at) => at,
                 None => {
@@ -864,7 +773,7 @@ impl Host {
                 },
             };
             ops.push(Op {
-                from,
+                from: (from, src),
                 len,
                 at,
                 level,
@@ -881,29 +790,13 @@ impl Host {
         // to the last, whatever the steps.)
         let mut spans: ByCopy<(Arc<Shadow>, usize, usize)> = ByCopy::default();
         for op in &ops {
-            match &op.from {
-                From::Whole(shadow, at) => {
-                    let span = spans
-                        .entry(Arc::as_ptr(shadow) as usize)
-                        .or_insert_with(|| (shadow.clone(), *at, *at + op.len));
-                    (span.1, span.2) = (span.1.min(*at), span.2.max(*at + op.len));
-                }
-                From::Parts(_, parts) => {
-                    for part in parts {
-                        if let Part::Shadow(shadow, lo, hi) = part {
-                            let span = spans
-                                .entry(Arc::as_ptr(shadow) as usize)
-                                .or_insert_with(|| (shadow.clone(), *lo, *hi));
-                            (span.1, span.2) = (span.1.min(*lo), span.2.max(*hi));
-                        }
-                    }
-                }
-            }
-            if let To::Copy(to, dst) = &op.to {
-                let span = spans
-                    .entry(Arc::as_ptr(to) as usize)
-                    .or_insert_with(|| (to.clone(), *dst, *dst + op.len));
-                (span.1, span.2) = (span.1.min(*dst), span.2.max(*dst + op.len));
+            let to = match &op.to {
+                To::Copy(to, dst) => Some((to, *dst)),
+                _ => None,
+            };
+            for (shadow, at) in std::iter::once((&op.from.0, op.from.1)).chain(to) {
+                let span = spans.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| (shadow.clone(), at, at + op.len));
+                (span.1, span.2) = (span.1.min(at), span.2.max(at + op.len));
             }
         }
         for (shadow, from, to) in spans.into_values() {
@@ -921,46 +814,13 @@ impl Host {
         let levels = ops.iter().map(|op| op.level).max().unwrap_or(0);
         for level in 0..=levels {
             let mut reads = Vec::new();
-            let mut owned_uploads: Vec<(ID3D12Resource, u64, u64, u64)> = Vec::new();
             let mut writes = Vec::new();
             for op in ops.iter().filter(|op| op.level == level) {
                 let len = op.len as u64;
-                match &op.from {
-                    From::Whole(shadow, src) => {
-                        if places.remove(&(Arc::as_ptr(shadow) as usize, *src, op.len, level)).is_some() {
-                            reads.push((&shadow.buffer, shadow.offset(*src as u64), op.at, len));
-                        }
-                    }
-                    From::Parts(src, parts) => {
-                        if places.remove(&(0, *src, op.len, level)).is_some() {
-                            for part in parts {
-                                match part {
-                                    Part::Shadow(shadow, lo, hi) => {
-                                        reads.push((
-                                            &shadow.buffer,
-                                            shadow.offset(*lo as u64),
-                                            op.at + (*lo - *src) as u64,
-                                            (*hi - *lo) as u64,
-                                        ));
-                                    }
-                                    Part::Cpu(lo, hi) => {
-                                        let plen = *hi - *lo;
-                                        let Some((up_buf, up_off, up_ptr)) = own.list.scratch_held(plen as u64) else {
-                                            return Err("no host list or buffer for it");
-                                        };
-                                        copy_mapped(up_ptr, *lo as *const u8, plen, false);
-                                        own.list.keep(&up_buf);
-                                        owned_uploads.push((
-                                            up_buf,
-                                            up_off,
-                                            op.at + (*lo - *src) as u64,
-                                            plen as u64,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
+                let read = (&op.from.0.buffer, op.from.0.offset(op.from.1 as u64), op.at, len);
+                // (Each place once.)
+                if places.remove(&(Arc::as_ptr(&op.from.0) as usize, op.from.1, op.len, level)).is_some() {
+                    reads.push(read);
                 }
                 match &op.to {
                     To::Copy(to, dst) => writes.push((&to.buffer, to.offset(*dst as u64), op.at, len)),
@@ -968,8 +828,7 @@ impl Host {
                     To::Slot(..) => {}
                 }
             }
-            let upload_reads: Vec<_> = owned_uploads.iter().map(|(b, o, a, l)| (b, *o, *a, *l)).collect();
-            record(level == 0, &own.list.list, &own.between, &reads, &upload_reads, &writes);
+            record(level == 0, &own.list.list, &own.between, &reads, &writes);
         }
         own.list.close();
         // SAFETY: a live buffer.
@@ -1034,21 +893,8 @@ fn noted(ops: &[Op]) {
             To::Copy(to, dst) => (to.span(), *dst),
             To::Slot(..) | To::Buffer(_) => ((0, 0), 0),
         };
-        let (from_span, src) = match &op.from {
-            From::Whole(s, src) => (s.span(), *src),
-            From::Parts(src, parts) => {
-                let span = parts
-                    .iter()
-                    .find_map(|p| match p {
-                        Part::Shadow(s, ..) => Some(s.span()),
-                        Part::Cpu(..) => None,
-                    })
-                    .unwrap_or((0, 0));
-                (span, *src)
-            }
-        };
-        let e = noted.entry((op.len, from_span, to)).or_default();
-        *e = (e.0 + 1, src, dst);
+        let e = noted.entry((op.len, op.from.0.span(), to)).or_default();
+        *e = (e.0 + 1, op.from.1, dst);
     }
 }
 
@@ -1069,18 +915,6 @@ pub(super) fn log(frames: f64) {
     );
     #[cfg(feature = "diagnostics")]
     {
-        let r: Vec<f64> = place::READERS.iter().map(|r| r.swap(0, Ordering::Relaxed) as f64 / frames).collect();
-        if r.iter().any(|&n| n > 0.0) {
-            tracing::info!(
-                "what a copy at its place writes, found read on the CPU behind it, per frame (looks, all threads): {:.2} by \
-                 another such copy, {:.2} by a buffer copy, {:.2} by a fill, {:.2} by a texture, {:.2} by a step of ours",
-                r[0],
-                r[1],
-                r[2],
-                r[3],
-                r[4]
-            );
-        }
         let noted = NOTED.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
         let mut noted: Vec<_> = noted.into_iter().collect();
         noted.sort_unstable_by_key(|(_, e)| std::cmp::Reverse(e.0));
@@ -1342,11 +1176,10 @@ mod tests {
             &own.list.list,
             &own.between,
             &[(&a, 33, 0, 100), (&a, 2000, 256, 100), (&a, 5001, 512, 7), (&a, 9, 1024, 4)],
-            &[],
             &[(&a, 2000, 0, 100), (&a, 33, 256, 100), (&b, 77, 512, 7)],
         );
         // A level behind it, of what it wrote.
-        record(false, &own.list.list, &own.between, &[(&b, 77, 2048, 7)], &[], &[(&b, 1077, 2048, 7)]);
+        record(false, &own.list.list, &own.between, &[(&b, 77, 2048, 7)], &[(&b, 1077, 2048, 7)]);
         own.list.close();
         // A list behind it that uses the buffers in other ways.
         let next = host.new_list().unwrap();
@@ -1378,7 +1211,7 @@ mod tests {
     }
 
     /// The whole way, in a process of its own with the relay on:
-    /// `VICTORY_RELAY=2 VICTORY_CARD_STEPS=2 cargo test -p victory-gpu --lib
+    /// `VICTORY_RELAY=2 VICTORY_CARD_STEPS=2 cargo test -p defeatv2-gpu --lib
     /// card_steps -- --ignored --test-threads=1`. A flight's list writes
     /// part of what the next submission's copy reads, the title wrote the
     /// rest; the copy is done on the card behind the flight, and a second

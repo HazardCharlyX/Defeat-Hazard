@@ -170,26 +170,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "defeat"
+name = "defeatv2"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "clap",
- "defeat-core",
- "defeat-game",
- "defeat-hle",
- "defeat-loader",
- "defeat-pe",
- "defeat-shader",
+ "defeatv2-core",
+ "defeatv2-formats",
+ "defeatv2-game",
+ "defeatv2-hle",
+ "defeatv2-loader",
+ "defeatv2-pe",
+ "defeatv2-shader",
  "memchr",
- "tempfile",
- "tracing",
  "walkdir",
 ]
 
 [[package]]
-name = "defeat-core"
+name = "defeatv2-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -201,11 +200,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "defeat-formats"
+name = "defeatv2-formats"
 version = "0.1.0"
 
 [[package]]
-name = "defeat-game"
+name = "defeatv2-game"
 version = "0.1.0"
 dependencies = [
  "memchr",
@@ -213,15 +212,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "defeat-gpu"
+name = "defeatv2-gpu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "defeat-core",
- "defeat-formats",
- "defeat-pipeline",
- "defeat-shader",
+ "defeatv2-formats",
+ "defeatv2-pipeline",
+ "defeatv2-shader",
  "tempfile",
  "tracing",
  "windows",
@@ -230,13 +228,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "defeat-hle"
+name = "defeatv2-hle"
 version = "0.1.0"
 dependencies = [
- "defeat-formats",
- "defeat-gpu",
- "defeat-loader",
- "defeat-pe",
+ "defeatv2-formats",
+ "defeatv2-gpu",
+ "defeatv2-loader",
+ "defeatv2-pe",
  "opus-pure",
  "tempfile",
  "tracing",
@@ -247,13 +245,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "defeat-loader"
+name = "defeatv2-loader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "defeat-core",
- "defeat-pe",
+ "defeatv2-core",
+ "defeatv2-pe",
  "tempfile",
  "thiserror",
  "tracing",
@@ -261,7 +259,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "defeat-pe"
+name = "defeatv2-pe"
 version = "0.1.0"
 dependencies = [
  "object",
@@ -269,21 +267,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "defeat-pipeline"
+name = "defeatv2-pipeline"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "defeat-core",
+ "defeatv2-core",
  "tempfile",
  "tracing",
 ]
 
 [[package]]
-name = "defeat-shader"
+name = "defeatv2-shader"
 version = "0.1.0"
 dependencies = [
- "blake3",
  "thiserror",
  "windows",
  "windows-sys",

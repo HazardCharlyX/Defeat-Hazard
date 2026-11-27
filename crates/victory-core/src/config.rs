@@ -1,12 +1,8 @@
 //! Where the user's files live.
 //!
-//! Resolution order for each value: environment variable (`DEFEAT_*` or
-//! `VICTORY_*`), then the config file (`DEFEAT_CONFIG` / `VICTORY_CONFIG`,
-//! else `./defeat.toml`, falling back to `./victory.toml`), then the default
-//! (`%LOCALAPPDATA%\defeat`, falling back automatically to an existing
-//! `%LOCALAPPDATA%\victory` directory so precompiled shaders, PSOs and
-//! savegames are preserved across upgrades).
-//! See `defeat.example.toml` at the repository root.
+//! Resolution order for each value: environment variable, then the config
+//! file (`VICTORY_CONFIG`, else `./victory.toml`), then the default.
+//! See `victory.example.toml` at the repository root.
 
 use std::path::{Path, PathBuf};
 
@@ -19,8 +15,6 @@ use crate::policy::ensure_outside_repo;
 pub struct Config {
     /// The user's dump of the title.
     pub game_dir: Option<PathBuf>,
-    /// Folder containing the PC FidelityFX upscaler for the optional FSR profile.
-    pub fidelityfx_dir: Option<PathBuf>,
     /// Root for all derived data. Always outside the repository.
     pub cache_dir: PathBuf,
     /// What titles write and must keep (persistent local storage). Never
@@ -43,7 +37,6 @@ struct FileConfig {
 #[serde(deny_unknown_fields)]
 struct FilePaths {
     game_dir: Option<PathBuf>,
-    fidelityfx_dir: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     #[serde(default)]
@@ -54,22 +47,16 @@ impl Config {
     /// Loads configuration from the environment and the config file.
     pub fn load() -> Result<Self> {
         let explicit = explicit_config_path(|k| std::env::var_os(k));
-        let path = explicit.clone().unwrap_or_else(|| {
-            let defeat = PathBuf::from("defeat.toml");
-            if defeat.is_file() {
-                defeat
-            } else {
-                let legacy = PathBuf::from("victory.toml");
-                if legacy.is_file() { legacy } else { defeat }
-            }
-        });
+        let path = explicit
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("victory.toml"));
         let file = if path.is_file() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
             Some((path, text))
         } else if let Some(p) = explicit {
             anyhow::bail!(
-                "DEFEAT_CONFIG / VICTORY_CONFIG points at {}, which does not exist",
+                "VICTORY_CONFIG points at {}, which does not exist",
                 p.display()
             );
         } else {
@@ -91,31 +78,21 @@ impl Config {
         source: Option<PathBuf>,
         env: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Self> {
-        let env_path = |primary: &str, legacy: &str| {
-            env(primary)
-                .filter(|v| !v.is_empty())
-                .or_else(|| env(legacy).filter(|v| !v.is_empty()))
-                .map(PathBuf::from)
-        };
-        let test_titles = match env("DEFEAT_TEST_TITLES")
-            .filter(|v| !v.is_empty())
-            .or_else(|| env("VICTORY_TEST_TITLES").filter(|v| !v.is_empty()))
-        {
-            Some(v) => std::env::split_paths(&v)
+        let env_path = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let test_titles = match env("VICTORY_TEST_TITLES") {
+            Some(v) if !v.is_empty() => std::env::split_paths(&v)
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect(),
-            None => file.test_titles,
+            _ => file.test_titles,
         };
-        let cache_dir = env_path("DEFEAT_CACHE_DIR", "VICTORY_CACHE_DIR")
+        let cache_dir = env_path("VICTORY_CACHE_DIR")
             .or(file.cache_dir)
             .map_or_else(|| default_dir("cache"), Ok)?;
-        let data_dir = env_path("DEFEAT_DATA_DIR", "VICTORY_DATA_DIR")
+        let data_dir = env_path("VICTORY_DATA_DIR")
             .or(file.data_dir)
             .map_or_else(|| default_dir("data"), Ok)?;
         Ok(Config {
-            game_dir: env_path("DEFEAT_GAME_DIR", "VICTORY_GAME_DIR").or(file.game_dir),
-            fidelityfx_dir: env_path("DEFEAT_FIDELITYFX_DIR", "VICTORY_FIDELITYFX_DIR")
-                .or(file.fidelityfx_dir),
+            game_dir: env_path("VICTORY_GAME_DIR").or(file.game_dir),
             cache_dir,
             data_dir,
             test_titles,
@@ -126,8 +103,8 @@ impl Config {
     /// The game directory, or a helpful error if it is not configured.
     pub fn require_game_dir(&self) -> Result<&Path> {
         self.game_dir.as_deref().context(
-            "no game directory configured: set DEFEAT_GAME_DIR / VICTORY_GAME_DIR or [paths].game_dir in \
-             defeat.toml (see defeat.example.toml)",
+            "no game directory configured: set VICTORY_GAME_DIR or [paths].game_dir in \
+             victory.toml (see victory.example.toml)",
         )
     }
 
@@ -145,9 +122,8 @@ impl Config {
 /// The config file explicitly named by the environment, if any. An empty
 /// `VICTORY_CONFIG` means unset, like the other path variables.
 fn explicit_config_path(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
-    env("DEFEAT_CONFIG")
+    env("VICTORY_CONFIG")
         .filter(|v| !v.is_empty())
-        .or_else(|| env("VICTORY_CONFIG").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
 }
 
@@ -158,23 +134,14 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `%LOCALAPPDATA%/defeat/<name>` (falling back to an existing
-/// `%LOCALAPPDATA%/victory/<name>` so precompiled caches and saves are kept).
+/// `%LOCALAPPDATA%/victory/<name>` (elsewhere the XDG or home cache).
 fn default_dir(name: &str) -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .context("cannot determine a user directory; set DEFEAT_CACHE_DIR / VICTORY_CACHE_DIR and DEFEAT_DATA_DIR / VICTORY_DATA_DIR")?;
-    let defeat = base.join("defeat").join(name);
-    if defeat.exists() {
-        return Ok(defeat);
-    }
-    let legacy = base.join("victory").join(name);
-    if legacy.exists() {
-        return Ok(legacy);
-    }
-    Ok(defeat)
+        .context("cannot determine a user directory; set VICTORY_CACHE_DIR and VICTORY_DATA_DIR")?;
+    Ok(base.join("victory").join(name))
 }
 
 #[cfg(test)]
@@ -242,7 +209,7 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let text = include_str!("../../../defeat.example.toml");
+        let text = include_str!("../../../victory.example.toml");
         let parsed: FileConfig = toml::from_str(text).unwrap();
         assert!(parsed.paths.game_dir.is_some());
     }

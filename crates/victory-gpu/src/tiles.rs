@@ -569,6 +569,7 @@ impl Tiled {
             }
             STATS[6].fetch_add(1, Ordering::Relaxed);
             STATS[7].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+            crate::host::tiles_mapped_on(queue);
             match level {
                 Some(level) => given.levels[level] = true,
                 None => given.packed = true,
@@ -721,7 +722,7 @@ pub(crate) fn status() {
 /// heaps belong to the device that made them.
 ///
 /// Run by name, alone, no game needed:
-/// `cargo test -p victory-gpu --release -- --ignored levels_on_demand --nocapture`
+/// `cargo test -p defeatv2-gpu --release -- --ignored levels_on_demand --nocapture`
 ///
 /// It runs on the SOFTWARE adapter unless `VICTORY_TILES_TEST_CARD=1`: on
 /// that adapter nothing reaches the card or its driver, so nothing it does

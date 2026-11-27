@@ -734,9 +734,9 @@ mod tests {
                     .collect::<Vec<_>>()
             }
         };
-        let some = title_argv("victory.exe", &["-skipToIIS".into(), "-x=1".into()]);
-        assert_eq!(read(&some), ["victory.exe", "-skipToIIS", "-x=1"]);
-        assert_eq!(read(&title_argv("victory.exe", &[])), ["victory.exe"]);
+        let some = title_argv("defeatv2.exe", &["-skipToIIS".into(), "-x=1".into()]);
+        assert_eq!(read(&some), ["defeatv2.exe", "-skipToIIS", "-x=1"]);
+        assert_eq!(read(&title_argv("defeatv2.exe", &[])), ["defeatv2.exe"]);
         // What the title is given: the same list every time.
         assert_eq!(__p___argc(), __p___argc());
         // SAFETY: as above.

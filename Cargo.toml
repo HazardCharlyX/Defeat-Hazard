@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-default-members = ["apps/defeat"]
 # Fixtures are standalone crates built on demand by integration tests.
 exclude = ["tests/fixtures"]
 
@@ -13,16 +12,16 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-# Internal crates (Defeat-Hazard workspace packages)
-defeat-core = { path = "crates/victory-core" }
-defeat-pe = { path = "crates/victory-pe" }
-defeat-loader = { path = "crates/victory-loader" }
-defeat-hle = { path = "crates/victory-hle" }
-defeat-gpu = { path = "crates/victory-gpu" }
-defeat-shader = { path = "crates/victory-shader" }
-defeat-formats = { path = "crates/victory-formats" }
-defeat-pipeline = { path = "crates/victory-pipeline" }
-defeat-game = { path = "crates/victory-game" }
+# Internal crates
+defeatv2-core = { path = "crates/victory-core" }
+defeatv2-pe = { path = "crates/victory-pe" }
+defeatv2-loader = { path = "crates/victory-loader" }
+defeatv2-hle = { path = "crates/victory-hle" }
+defeatv2-gpu = { path = "crates/victory-gpu" }
+defeatv2-shader = { path = "crates/victory-shader" }
+defeatv2-formats = { path = "crates/victory-formats" }
+defeatv2-pipeline = { path = "crates/victory-pipeline" }
+defeatv2-game = { path = "crates/victory-game" }
 
 # External crates
 anyhow = "1.0.104"
@@ -72,13 +71,9 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-lto = "thin"
-codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag --features diagnostics --bin defeat`),
+# feature (`cargo build --profile diag -p defeatv2 --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
-lto = false
-codegen-units = 16

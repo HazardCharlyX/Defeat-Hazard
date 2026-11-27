@@ -1370,7 +1370,7 @@ mod tests {
 
     /// Release benchmark of one inverse transform per subframe size, tabled
     /// against untabled:
-    /// `cargo test --release -p victory-formats imdct_throughput -- --ignored --nocapture`.
+    /// `cargo test --release -p defeatv2-formats imdct_throughput -- --ignored --nocapture`.
     #[test]
     #[ignore = "benchmark"]
     fn imdct_throughput() {

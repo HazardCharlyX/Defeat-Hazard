@@ -1,14 +1,11 @@
 [package]
-name = "defeat-core"
-description = "Defeat-Hazard core plumbing: configuration, cache/data paths, asset-policy guard and structured logging."
+name = "defeatv2-core"
+description = "Defeatv2-Hazard: Shared plumbing: configuration, paths, the asset-policy guard, logging."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-
-[lib]
-name = "victory_core"
 
 [dependencies]
 anyhow.workspace = true
@@ -26,3 +23,6 @@ diagnostics = []
 
 [lints]
 workspace = true
+
+[lib]
+name = "victory_core"

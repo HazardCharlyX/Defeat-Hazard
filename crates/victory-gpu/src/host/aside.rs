@@ -64,10 +64,15 @@ pub(crate) fn begin(work: impl FnOnce() -> Vec<Refresh> + Send + 'static) -> std
     let thread = THREAD.get_or_init(|| {
         let (send, jobs) = std::sync::mpsc::channel::<Job>();
         std::thread::Builder::new()
-            .name("defeat-aside".into())
+            .name("defeatv2-aside".into())
             .spawn(move || {
-                crate::cores::keep_on_fast_cores("defeat-aside");
-                jobs.into_iter().for_each(|job| job())
+                crate::cores::keep_on_fast_cores("defeatv2-aside");
+                // (The submitting thread waits for its pass at the lists' close.)
+                let mut priority = crate::cores::Priority::new();
+                jobs.into_iter().for_each(|job| {
+                    priority.keep();
+                    job()
+                })
             })
             .ok()
             .map(|_| Mutex::new(send))

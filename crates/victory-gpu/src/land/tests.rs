@@ -48,7 +48,7 @@ impl Title {
 #[test]
 fn the_pool_calls_every_number_once() {
     for threads in [1usize, 2, 4, 7] {
-        let pool = Pool::new("defeat-land", threads);
+        let pool = Pool::new("defeatv2-land", threads);
         std::thread::scope(|s| {
             for _ in 0..3 {
                 s.spawn(|| {
@@ -69,7 +69,7 @@ fn the_pool_calls_every_number_once() {
 /// A job that panics is told to the caller, and the pool goes on.
 #[test]
 fn a_panicking_job_reaches_the_caller() {
-    let pool = Pool::new("defeat-land", 3);
+    let pool = Pool::new("defeatv2-land", 3);
     for bad in 0..8usize {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pool.each(8, &|i| assert_ne!(i, bad, "(expected)"));
@@ -293,7 +293,7 @@ fn landings_beside_the_title_and_its_refreshes_lose_nothing() {
                     while !stop.load(Ordering::Relaxed) {
                         // Its own dwords, in every other block (in the rest
                         // only landings change anything).
-                        for i in (w..LEN / 4).step_by(4 * 97).filter(|i| (i * 4 / BLOCK).is_multiple_of(2)) {
+                        for i in (w..LEN / 4).step_by(4 * 97).filter(|i| i * 4 / BLOCK % 2 == 0) {
                             assert_eq!(dword(i).swap(value, Ordering::Relaxed), value - 1, "dword {i}: undone");
                         }
                         value += 1;
@@ -343,7 +343,7 @@ fn landings_beside_the_title_and_its_refreshes_lose_nothing() {
         stop.store(true, Ordering::Relaxed);
         for (w, writer) in writers.into_iter().enumerate() {
             let last = writer.join().expect("nothing undone");
-            for i in (w..LEN / 4).step_by(4 * 97).filter(|i| (i * 4 / BLOCK).is_multiple_of(2)) {
+            for i in (w..LEN / 4).step_by(4 * 97).filter(|i| i * 4 / BLOCK % 2 == 0) {
                 assert_eq!(dword(i).load(Ordering::Relaxed), last);
             }
         }
@@ -448,7 +448,7 @@ fn what_landing_costs() {
             frame("as before, guards opened ahead", dense, 1, before);
             frame("as before, nothing guarded", dense, 0, before);
             for threads in [1usize, 2, 3, 4, 5, 6, 8] {
-                let pool = Pool::new("defeat-land", threads);
+                let pool = Pool::new("defeatv2-land", threads);
                 for beside in [false, true] {
                     frame(&format!("{threads} threads, beside {beside}"), dense, 2, &|landing| {
                         let cut: Vec<(usize, usize)> = landing.iter().map(|p| (p.0, BLOCK)).collect();

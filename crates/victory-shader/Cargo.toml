@@ -1,17 +1,13 @@
 [package]
-name = "defeat-shader"
-description = "Defeat-Hazard AOT shader compiler: GFX10/DXBC to native Wave32 SM 6.6+ DXIL."
+name = "defeatv2-shader"
+description = "Defeatv2-Hazard: Xbox shader containers (DXBC/DXIL + precompiled GFX10) to host shaders."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[lib]
-name = "victory_shader"
-
 [dependencies]
-blake3.workspace = true
 thiserror.workspace = true
 zlib-rs.workspace = true
 
@@ -46,3 +42,6 @@ windows = { workspace = true, features = [
 
 [lints]
 workspace = true
+
+[lib]
+name = "victory_shader"

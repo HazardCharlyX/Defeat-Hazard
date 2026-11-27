@@ -1,172 +1,354 @@
-# Defeat-Hazard
+# Defeatv2-Hazard
 
-**Defeat-Hazard** es un runtime de compatibilidad nativo para Windows x64 y motor de traducción gráfica Direct3D 12 escrito en Rust, diseñado desde sus cimientos para ejecutar binarios de Xbox Series directamente sobre hardware de PC con arquitecturas **NVIDIA GeForce (Ampere, Ada Lovelace y Blackwell)**.
+Capa de compatibilidad que ejecuta de forma nativa en Windows la versión de Xbox Series de un juego a
+partir de **tu propia copia**, ajustada para una **GeForce RTX 3080 (10 GB)**. Este repositorio no
+contiene archivos, código ni recursos del juego.
 
-En lugar de emular una CPU o copiar memoria compartida cuadro a cuadro, Defeat-Hazard mapea el ejecutable x86-64 nativo en el espacio de direcciones del proceso anfitrión, resuelve las APIs del sistema operativo mediante una capa HLE de baja latencia, parchea en memoria los puntos críticos del renderizador para operar sin copias intermedias (*Zero-Copy Porting*) y compila de forma anticipada (*Ahead-of-Time*) el código máquina RDNA2 hacia **DXIL Shader Model 6.6+** nativo para **Wave32**.
+Defeatv2-Hazard está construido sobre el fork
+[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) (base
+[foxhound](https://github.com/readmet3xt-lab/foxhound), GPL-3.0-or-later). Su documentación original
+sigue más abajo. La versión anterior (Defeat-Hazard v1) se conserva en la rama `defeat-v1-backup`.
 
-> **Política estricta de activos:** Este repositorio contiene exclusivamente código fuente original y herramientas de ingeniería propias. No incluye ni admite ejecutables, bibliotecas, shaders, volcados ni activos pertenecientes a terceros (`cargo run -p xtask -- policy`). Se requiere una copia legítima propia del título ubicada fuera del árbol del repositorio.
+## Cómo jugar
+
+1. Pon la carpeta de tu copia en `game_dir` dentro de `victory.toml` (fuera de este repositorio).
+2. Una vez: `Get-NVIDIA-DLSS.cmd` descarga de NVIDIA los archivos de DLSS (unos 70 MB).
+3. Ejecuta `Defeatv2-RTX3080.cmd`. La primera vez compila (unos minutos); después solo recompila lo
+   que haya cambiado.
+
+| Opción | Qué hace |
+|---|---|
+| *(ninguna)* | Perfil Series X, 2560x1440, DLSS Calidad, sin límite de fps |
+| `-Dlss off` / `dlaa` / `balanced` / `performance` | El escalado propio del juego, u otro modo de DLSS |
+| `-Res 1080to1440` | Escena a 1920x1080 escalada a 2560x1440 (más fps) |
+| `-SeriesS` | Perfil Series S: 1280x720 internos, más rápido y más suave |
+| `-Fast` | Traducción de listas más rápida (`VICTORY_EXACT_FAST` + `VICTORY_REFRESH_WAIT_ALL`; en pruebas) |
+| `-Build diag -Timeline 180` | Traza 3 frames desde el segundo 180 (`%LOCALAPPDATA%\defeat\timeline.json` y `.txt`) |
+| `-More @{VICTORY_X='1'}` | Añade o cambia cualquier interruptor |
+
+En el juego: **F1** abre el menú de ajustes y **F3** el panel de estadísticas. Cada partida deja su log en
+`%LOCALAPPDATA%\victory\logs` y una copia en `%LOCALAPPDATA%\defeat\last-run.log`.
+
+**Generación de frames (DLSS Frame Generation):** necesita una RTX 40 o posterior. En una RTX 3080 no está
+disponible; el lanzador nunca la prepara, así que no reserva memoria de vídeo para ella y los 10 GB
+quedan para el juego. DLSS Super Resolution sí funciona.
+
+### Lo que Defeatv2-Hazard añade sobre el fork
+
+- **La carrera de las caras negras**: el refresco de la copia propia de una vista de buffer
+  (`shadow::exact`) leía la memoria del juego antes de que llegaran las escrituras de la GPU hechas a
+  través de otra copia de los mismos bytes. Ahora espera a esas escrituras (`host.rs`, `blocked_by`).
+- **Traducción de listas más rápida** (`-Fast`): el barrido de copias exactas, que serializaba los 12
+  hilos de traducción tras un único lock (`ExecuteIndirect` a unos 2 ms por llamada), deja de hacerse en
+  cada fallo y crea los buffers fuera del lock (52 a 18 µs por llamada en las pruebas).
+- El lanzador `Defeatv2-RTX3080.cmd` para la RTX 3080 y el nombre en ventana, mensajes y hilos.
 
 ---
 
-## 1. Rendimiento Actual, Benchmarks y Telemetría
 
-### Equipo de Referencia
+## Quick start: how to run it
 
-| Componente | Especificación |
-|---|---|
-| **GPU** | **NVIDIA GeForce RTX 3080 (10 GB GDDR6X)** — Arquitectura Ampere GA102, Warp Size = 32, Resource Binding Tier 3 |
-| **CPU** | **Intel Core i7-12700F** — 12 núcleos / 20 hilos lógicos (8 P-cores + 4 E-cores, AVX2) |
-| **RAM / SO** | **32 GB RAM** — Windows 11 x64 |
+**The easy way: one file, nothing to build**
 
-### Métricas Reales en Ejecución (`target\release\defeat.exe`, 1080p, Ray Tracing Off)
+1. Download `victory.exe` from the
+   [latest release](https://github.com/trustno1-coder/VIctory-NVIDIA/releases/latest).
+2. Put it into the folder of **your own dump** of the title's Xbox Series
+   build v1.0.2.1, next to `game_scarlett_master.exe`.
+3. Double-click it. Windows may say the publisher is unknown (the file is not
+   signed): "More info", then "Run anyway".
 
-| Escenario / Métrica | Resultado Medido en RTX 3080 (10 GB) + i7-12700F |
-|---|---|
-| **Menús, pantallas de carga y secuencias de vídeo** | **60 FPS constantes (`16,67 ms/frame`)** con cadencia desbloqueada (`VICTORY_FRAME_INTERVAL_MS=16.667`) |
-| **Interiores complejos y escenas acotadas** | **14 – 25 FPS** estables con iluminación indirecta por sondas en espacio de pantalla (`VICTORY_AMBIENT=0.75`) |
-| **Mundo abierto, vegetación densa y navegación en agua** | **9 – 16+ FPS** sostenidos sin *stutter* de compilación tras sellado AOT de PSOs |
-| **Cobertura del traductor AOT DXIL SM 6.6 (Wave32)** | **99,2 %** (`25.787` shaders traducidos en caché; los restantes son *geometry shaders* sin uso en runtime) |
-| **Tuberías D3D12 precalentadas (`host-pipelines.bin`)** | **5.707 PSOs** (*early + slow + compute*) sellados en disco (~1,11 GB) y cargados por `mmap` en **< 0,1 ms/PSO** (`0` draws descartados) |
-| **Ahorro de ancho de banda en *Constant Buffers*** | **6.500 – 12.500 CBVs/frame (`2,5 – 4,3 MiB/frame`)** leídos *in-place* cero-copia + heap de constantes de `174 MiB` directo en GPU |
-| **Uso activo de VRAM en tarjeta de 10 GB** | **7,4 – 8,6 GB GDDR6X** (presupuesto Pareto acotado bajo el umbral de paginación WDDM) |
-| **Memoria privada / Commit del sistema** | **~26 – 30 GB** (estable en sistemas de 32 GB de RAM gracias a la admisión adaptativa `VICTORY_RESIDENCY=1`) |
+- The first start asks once whether to download NVIDIA's DLSS and frame
+  generation files (about 70 MB) from NVIDIA's own GitHub. They are NVIDIA's
+  and are not part of this program; say no and the game still runs, with its
+  own upscaling and no frame generation.
+- Nothing is written into your game folder: settings, saves, caches, logs and
+  NVIDIA's files are kept under `%LOCALAPPDATA%\victory`.
+- You need Windows 10 or 11, 32 GB of RAM or more, an SSD and an NVIDIA
+  GeForce RTX card with a recent driver. This repository and its releases
+  contain no game files.
 
-### Escalado Multihilo en CPUs Híbridas (`P-cores` / `E-cores`)
+**In the game**
 
-En arquitecturas híbridas de 16 a 24+ hilos lógicos, el cuello de botella principal reside en traducir entre `35.000` y `65.000` llamadas D3D12.X por frame y reconciliar escrituras GPU->CPU sin bloquear el hilo de envío. Defeat-Hazard particiona automáticamente el trabajo según la topología del procesador:
+- **F1** brings up the settings menu (arrow keys pick and change, Enter does
+  it): DLSS, frame generation, frame rate cap and more.
+- **F3** shows the stats panel (frame rate, frame generation, draws, GPU and
+  memory numbers).
 
-- **Afinidad de núcleos rápidos (`VICTORY_FAST_CORES=2`, `VICTORY_CACHE_CORES=1`):** Los hilos críticos de latencia (`defeat-submit`, `defeat-late-wait`, `defeat-relay` y `defeat-heap-sync`) quedan anclados a los núcleos de alto rendimiento (*P-cores*).
-- **Traducción paralela de listas (`VICTORY_THIN=1`, `VICTORY_THIN_THREADS=12`):** Las listas de comandos del título se graban en búferes ligeros sin contención y se traducen simultáneamente sobre 12 trabajadores en un procesador de 20 hilos (`16` en CPUs de 24+ hilos).
-- **Aterrizaje y protección de páginas en paralelo (`VICTORY_UNDER_THREADS=8`, `VICTORY_LAND_THREADS=6`):** La fusión por bloques de 64 KiB de resultados escritos por *Compute Shaders* y el refresco bajo páginas de guarda se reparten en *pools* dedicados, recortando el tiempo de `copying back` en escenas de agua y física.
-- **Cola de copia asíncrona (`VICTORY_RELAY=2`, `VICTORY_RELAY_COPY=1`):** Un hilo independiente extrae los resultados de GPU por el motor DMA de copia mientras `defeat-submit` (`VICTORY_ASYNC_SUBMIT`) alimenta sin pausas la cola gráfica principal.
+**Building it yourself instead**
 
----
-
-## 2. Modos de Ejecución y Máximo Rendimiento
-
-El lanzador [`Defeat-RTX3080.cmd`](Defeat-RTX3080.cmd) automatiza la compilación incremental (~50 ms si no hay cambios), la configuración del driver NVIDIA (`DXCache` ampliado a 10 GiB sin purga automática) y el perfil óptimo de memoria e hilos.
-
-### Comando de Máximo Rendimiento Puro (Recomendado para Jugar)
-
-Una vez completado el primer precalentado de shaders y PSOs, ejecuta:
+Install [Rust](https://rustup.rs) and the
+[Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+with "Desktop development with C++", then in PowerShell:
 
 ```powershell
-.\Defeat-RTX3080.cmd -Build release -NoWarm -NoLog VICTORY_D3D12_DRED=0
+git clone https://github.com/trustno1-coder/VIctory-NVIDIA
+cd VIctory-NVIDIA
+.\Get-NVIDIA-DLSS.cmd
+powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
-Por qué este comando ofrece el **techo máximo de FPS y menor latencia por frame**:
-1. **`-Build release`**: Ejecuta `target\release\defeat.exe` compilado con optimización global **`opt-level = 3`**, **`lto = "thin"`** y **`codegen-units = 1`**, eliminando por completo la instrumentación `diagnostics` (`copystat`, contadores atómicos de tráfico por cada draw y trazas de tiempo).
-2. **`-NoWarm`**: Omite el reescaneo previo de archivos en disco y arranca el motor de inmediato leyendo directamente `host-pipelines.bin` mapeado en memoria.
-3. **`-NoLog`**: Suprime la tubería de redirección de texto en vivo de PowerShell (`StreamWriter`), evitando bloqueos de E/S en consola.
-4. **`VICTORY_D3D12_DRED=0`**: Desactiva los *breadcrumbs* de rastreo *Device Removed Extended Data* en las listas de comandos Direct3D 12 del controlador NVIDIA.
+Put the path to **your** `game_scarlett_master.exe` in the last line. The
+first start builds the layer, which takes a few minutes.
 
-### Tabla Comparativa de Perfiles de Lanzamiento
+Options, requirements in full and the details are under
+[How to run it](#how-to-run-it).
 
-| Objetivo | Comando | Cuándo utilizarlo |
-|---|---|---|
-| **Máximo Rendimiento (1080p)** | `.\Defeat-RTX3080.cmd -Build release -NoWarm -NoLog VICTORY_D3D12_DRED=0` | Juego diario a máxima velocidad y menor consumo de CPU/VRAM (~7,8 GB VRAM). |
-| **Primer Arranque / Tras Actualizar Driver** | `.\Defeat-RTX3080.cmd` | Compila, traduce los ~25.800 shaders DXIL Wave32, sella los PSOs en `host-pipelines.bin` e inicia. |
-| **Release con Registro de Log** | `.\Defeat-RTX3080.cmd -Build release -NoWarm` | Medir FPS reales manteniendo el registro en `%LOCALAPPDATA%\defeat\last-run.log`. |
-| **Alta Nitidez 1440p** | `.\Defeat-RTX3080.cmd -Build release -Res 2560x1440 -NoWarm -NoLog VICTORY_D3D12_DRED=0` | Mayor resolución interna y de ventana (parchea `VICTORY_OUTPUT=2560x1440` automáticamente). |
-| **1080p Escala Nativa 1:1 (Series X)** | `.\Defeat-RTX3080.cmd -Build release -Console series-x -Res 1920x1080 -RenderScale 1.0 -NoWarm` | Desactiva el reescalado interno 2/3 en el perfil Series X para nitidez 1:1 en 1080p. |
-| **Precalentado Extendido en Frío** | `.\Defeat-RTX3080.cmd -OnlyWarm -WarmExtra 3000` | Precompila en segundo plano +3.000 PSOs adicionales del mundo abierto y cierra al terminar. |
-| **Iluminación Global por Ray Tracing** | `.\Defeat-RTX3080.cmd -Build release -RayTracing -NoWarm` | Activa el constructor y trazador BVH en GPU (`VICTORY_BVH_BUILDER=1`; ~30–35 % más carga GPU). |
-| **Diagnóstico y Auditoría de VRAM** | `.\Defeat-RTX3080.cmd -Build diag -Accounting` | Activa contabilidad detallada de texturas/buffers (`VICTORY_CARD_ACCOUNTING=1`) y DRED ligero. |
-| **Modo Seguro de Depuración** | `.\Defeat-RTX3080.cmd -Build diag -Safe` | Desactiva los caminos experimentales rápidos para aislar regresiones. |
+A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
+that runs an Xbox Series title natively on Windows from files **you** supply,
+tuned for **NVIDIA RTX** cards.
 
----
+> **This repository contains no game files, code or assets.** You need your
+> own legally obtained copy of the title. It is not affiliated with or endorsed
+> by the title's developer or publisher, nor by NVIDIA. See
+> [docs/asset-policy.md](docs/asset-policy.md).
 
-## 3. Arquitectura del Motor y *Zero-Copy Porting*
+## Built from many projects, and from running every one of them
 
-El workspace está compuesto por nueve crates especializados y un único binario frontal (`defeat.exe`):
+This repository did not come from one place, and the base it stands on today
+is the end of a long comparison, not the start of the work. Over several weeks
+we built, ran and measured many projects on the same NVIDIA PC: Leonida,
+[Marvisak's VIctory](https://github.com/Marvisak/VIctory),
+[fxceless's fork](https://github.com/fxceless/victory-fork),
+[the 7900 XTX fork](https://github.com/avatarmanz/VIctory-7900XTX),
+[Belobug's](https://github.com/Belobug/VIctory-Belobug-AMD),
+[DexNom's](https://github.com/DexNom/VIctory),
+[CGBJ's cool_fox](https://github.com/codec-d/cool_fox), Kelvaroq's, Neptune,
+xcl (another layer for the same title) and then
+[foxhound](https://github.com/readmet3xt-lab/foxhound). On each we found what
+stopped it on an RTX card, fixed or worked around it, measured the result, and
+carried what we learned to the next. Every pull request sent here was built
+and run on the same card before it was merged. No single project got here
+alone, and choosing the base that runs best was only one result of that work.
 
-| Componente | Crate (`crates/*` / `apps/*`) | Responsabilidad Técnica |
-|---|---|---|
-| **CLI & Orquestador** | `defeat` (`apps/defeat`) | Ejecución (`run`), compilación AOT de shaders (`shaders`), precalentado multiproceso de PSOs (`warm`), inspección PE (`inspect`, `census`) y reproducción determinista de frames (`replay`). |
-| **Cargador PE64 & Parches** | `defeat-pe`, `defeat-loader` | Mapeo de secciones ejecutables, relocalización TLS, resolución de importaciones, manejador vectorial de excepciones (VEH) y parches verificados byte a byte sobre constantes, descriptores, resolución y relojes. |
-| **Subsistema OS / HLE** | `defeat-hle` | Memoria virtual unificada (`xmem` con páginas de guarda de 4 KiB / bloques de 64 KiB), `DirectStorage` multihilo, `GameInput` (pad XInput + teclado/ratón con acelerador/freno en `Espacio`/`Shift Izq.`) y audio `XMA2`. |
-| **Compilador DXIL SM 6.6+** | `defeat-shader`, `defeat-pipeline` | Decodificador RDNA2, levantamiento a IR en forma SSA, estructuración sin máscara `EXEC` y emisión directa de bitcode LLVM/DXIL validado para Vertex, Pixel, Compute y **Mesh Shaders**. |
-| **Backend Direct3D 12** | `defeat-gpu` | Traducción `D3D12.X` sobre `ID3D12Device8+`, heap global *bindless* de `1.000.000` de vistas, residencia Pareto de VRAM, listas ligeras multihilo, `ExecuteIndirect` en ventana y envío asíncrono. |
-| **Formatos & Core** | `defeat-formats`, `defeat-core`, `defeat-game` | Decodificación `BCPack` y bloques `BCn`, destiling de superficies Xbox Series (`xg`), configuración (`defeat.toml`) y guardas de aislamiento del repositorio. |
+### What this fork brings
 
-### Cinco Puertos Directos del Renderizador
+Not one fix but a long line of them: days of work, much of it around the clock,
+across every one of those codebases, more than 300 measured runs on the same
+RTX PC, and each fault chased towards its cause before the next build. In rendering, in
+speed, in the picture and in simply being able to play it:
 
-| Variable | Efecto Directo en Frametime y Ancho de Banda |
+**Rendering fixes**
+
+- **Draws no longer skipped on NVIDIA.** NVIDIA caps the view heap below what
+  the title asks for; thousands of draws a frame were dropped, the screen
+  rarely updated and the character jumped from place to place. The pool of
+  descriptor slots was reworked until almost none were.
+- **Menus, loading screens and subtitles on Series S**, black until then (the
+  interface plane laid over the game), and **faces that move** (their network
+  carried through as integers): ported from fxceless's pull requests 1189 and
+  927 and made to work on this card.
+- **The intro video without flicker**: its frames came out of order.
+- **Black blobs gone**: a single bad number from a shader, spread by blur and
+  the upscaler into patches on faces and in the air, is caught where it is
+  written.
+- **White, hazy rooms explained and tamed**: the title's ray tracing was
+  running with its structure builder off, so every ray missed. Which passes
+  can be left out without filling the picture with rainbow glitter was worked
+  out pass by pass.
+- **The ray-tracing structure builder running on NVIDIA**, on CGBJ's renderer:
+  the draws dropped for it went from thousands a frame to one.
+- **White-outs with black holes further into the game** followed up in frames
+  captured in play: thousands of draws a frame were being dropped there for
+  that same missing structure.
+
+**Speed**
+
+- **Memory compares moved to the card**: 11 to about 22 frames a second on the
+  base of the time.
+- **Settings measured, not guessed**: one switch at a time, on the same scene,
+  run after run.
+- **The base itself chosen by measurement**: the same rooms went from 15-17
+  frames a second to 26-30, at a higher resolution.
+- **The 30 frames a second were the title's own frame interval**, not the
+  layer's limit: found, and lifted.
+
+**Picture and frames**
+
+- **DLSS in place of the title's upscaler**, with its model and mode to choose.
+- **DLSS frame generation with up to six frames shown for each one rendered**,
+  switched and changed while playing, without a restart (foxhound's is 2x, set
+  at the start). By Streamline's own count it shows exactly 2, 4 and 6.
+- **Why frame generation showed nothing on a full 12 GB card**, found and
+  fixed: the card's memory is now shared out so that it has room.
+- **The frame rate at the top left of the picture**: frames rendered a second
+  and, with frame generation, frames shown (`FPS: 28.4  FG: 170.4`).
+
+**Playing it**
+
+- **The F1 settings menu**, in every build: DLSS, frame generation, frame rate
+  cap, console profile, picture size, the light estimates and the main speed
+  switches, saved to `victory-settings.txt` and applied at the next start
+  ("SAVE AND RESTART NOW" does that for you; lines marked LIVE change at once).
+- **The F3 stats panel**, in every build: frame rate and frame time, frames
+  shown with frame generation, draws, how busy the GPU and the submitting
+  thread are, copies, RAM and VRAM. The menu switches it too.
+- **Open water without dark blocks.** Two of the title's water light programs
+  run on 32-lane cards only in a form that left whole tiles of the sea dark
+  (around boats, along shores, under bridges) and cost about 15 ms of the
+  card a frame. They are left out there: no blocks and 30 fps instead of 25
+  on the first boat ride (RTX 5070), with water that is darker and bluer.
+  WATER LIGHT in the menu (`VICTORY_WATER_LIGHT=1`) runs them again.
+- **One command to play**: the launcher builds the layer the first time and
+  applies what the menu saved.
+- **`Get-NVIDIA-DLSS.cmd`**: the eight NVIDIA files that are loaded, about
+  70 MB, taken out of NVIDIA's 263 MB release without downloading the rest.
+  NVIDIA's licence does not let a repository carry them, so they come from
+  NVIDIA.
+
+**Tested, not assumed**
+
+- Every pull request sent here was read line by line and, where it touched the
+  game, built and run on this card before it was merged: ten so far.
+
+Where each of these is today: this fork's own code in this tree is the F1
+menu, the stats panel in every build, the water light switch, frame
+generation from 2x to 6x with its live switching and memory handling, the
+lifted frame rate cap, the frame rate line, the launcher and the NVIDIA file
+fetcher. The foxhound line carries the descriptor slots, the
+compares on the card, the interface plane and the face network in its own
+form. The black-blob scrub, the graphics card picker and the ray-tracing
+builder path are in this repository's history, and come over as this base
+turns out to need them.
+
+### The base since 2026-11-26: foxhound
+
+On 2026-11-26 this fork moved onto
+[readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound)
+(`02fc18a`, GPL-3.0-or-later). On the same PC it ran the same rooms at close to
+twice the frame rate of what this fork had, at a higher resolution, so its
+tree is now this one's, with its history kept, and this fork's own additions
+are on top. What foxhound is and how it got there is in its own README, kept as
+[docs/README-foxhound.md](docs/README-foxhound.md); its measurements are in
+[docs/findings.md](docs/findings.md).
+
+What foxhound brings:
+
+- the Series X profile at a native 2560x1440;
+- DLSS Super Resolution and DLSS Frame Generation through NVIDIA Streamline,
+  loaded when the game runs (nothing of NVIDIA's is needed to build);
+- an estimate of indirect light and of reflections in place of the title's ray
+  tracing, and fewer stalls at scene cuts.
+
+What this fork has on top of it is under
+[What this fork brings](#what-this-fork-brings) above.
+
+## Where it stands
+
+Tested on one PC: Windows 11, Ryzen 7 9800X3D, 64 GB RAM, **GeForce RTX 5070
+12 GB**; the title's Xbox Series build v1.0.2.1, Series X profile, 2560x1440
+output, DLSS Quality. Frame rates are the layer's own count, in the opening
+rooms.
+
+| | |
 |---|---|
-| `VICTORY_PORT_CONSTANTS=1` | Mapea el heap circular de constantes de 174 MiB directamente en memoria visible por la GPU sin subidas ni rellenos de CPU. |
-| `VICTORY_PORT_DESCRIPTORS=1` | Parchea las 6 rutinas de escritura de descriptores del binario para notificar únicamente los slots tocados, eliminando el escaneo de ~600.000 slots/frame. |
-| `VICTORY_PORT_CBV=1` | Rebaja las lecturas de *Constant Buffers* en tablas a cargas por dirección virtual cruda (`ByteAddressBuffer`) sobre el heap de 1M de vistas en NVIDIA (~4,7 ms menos de CPU/frame). |
-| `VICTORY_PORT_GUARD=1` | Sustituye el candado global de páginas de guarda por reclamaciones atómicas por bloque de 64 KiB, reduciendo las esperas de hilos del juego de ~29 ms a <2 ms/frame. |
-| `VICTORY_PORT_JOURNAL=1` | Fragmenta el diario de páginas modificadas en 64 particiones con cerrojos independientes libres de bloqueo durante el *submit*. |
+| Opening rooms | mostly 26-30 frames a second rendered (33-38 ms a frame) |
+| Frame generation | 2x to 6x on top of that: by Streamline's own count, exactly 2, 4 and 6 frames shown for each one rendered |
+| Device losses, crashes | none in the measured runs |
+| Before this base (Series S, 720p to 1080p by DLSS) | 15-17 frames a second in the same rooms |
 
----
+foxhound's own measurements, on an RTX 4070 SUPER, are in its README.
 
-## 4. Ingeniería Específica para GPU NVIDIA (Wave32, SM 6.6+ y 10 GB VRAM)
+What is known to be wrong:
 
-1. **Traducción Nativa a Warps de 32 Hilos (`WaveGetLaneCount() == 32`):**
-   - Los shaders de consola operan sobre frentes de onda de 64 carriles (`Wave64`). El compilador de Defeat-Hazard rebaja máscaras de 64 bits, *ballots*, reducciones en árbol y lazos *waterfall* (`v_readfirstlane_b32`) a operaciones exactas sobre *warps* de 32 hilos sin depender de atributos `WaveSize(64)` incompatibles.
-   - Los shaders volumétricos de agua con intercambio cruzado en LDS se resuelven mediante síntesis de barreras y ensanchamiento selectivo (`VICTORY_WAVE_WIDE_ONLY`), eliminando errores `E_INVALIDARG` (`0x80070057`) en el driver de NVIDIA.
-2. **Heap Bindless Completo de 1.000.000 de Descriptores:**
-   - Explota el tope de Resource Binding Tier 3 en GeForce RTX (`views = 1000000`, `raw_twins = false`), indexando SRVs, UAVs y CBVs directamente en el mismo heap con recorte seguro al *null slot* final.
-3. **Mesh Shaders y Compactación `ExecuteIndirect`:**
-   - Ejecución directa de *Mesh Shaders* con recorte de *meshlets* en GPU y agrupación de comandos indirectos en ventana (`VICTORY_INDIRECT_WINDOW=1`, `VICTORY_INDIRECT_BATCH=2`).
-4. **Presupuesto Pareto de VRAM para 10 GB GDDR6X:**
-   - Promueve selectivamente buffers calientes a partir de 64 KiB (`VICTORY_CARD_BUFFERS_MIN_KB=64`) en GDDR6X hasta un límite estricto de `1.408 MiB` (`VICTORY_CARD_BUFFERS_MB=1408`).
-   - Conserva texturas de hasta `2048 px` mientras el uso de VRAM permanece por debajo del 82 % del presupuesto DXGI, reduciendo mips de forma progresiva solo ante picos de presión para impedir tirones por paginación PCIe.
-5. **Iluminación Indirecta Estimada y Resolución Interna Controlada:**
-   - Sin trazado de rayos activo, `VICTORY_AMBIENT=0.75`, `VICTORY_AMBIENT_SETTLE=250,3` y `VICTORY_AMBIENT_AIR=1.5` reconstruyen iluminación difusa direccional a partir de la radiancia en pantalla del frame previo sin oscurecer interiores ni velar el aire.
-   - `VICTORY_OUTPUT`, `VICTORY_RENDER_SCALE` y el puente opcional `VICTORY_FSR_4K` (`VICTORY_FIDELITYFX_DIR`) permiten controlar con exactitud la resolución interna de renderizado.
+- **No ray tracing.** The title's own is off (`VICTORY_BVH_BUILDER=1`, or the
+  menu's RAY TRACING, turns it on: slow and with a broken picture on this
+  base). An estimate stands in for indirect light and reflections.
+- **Frame generation needs room in the card's memory.** The layer fills the
+  card with textures up to its budget; with frame generation on from the start
+  the launcher holds a fifth of the budget back (a little less while it is only
+  ready), so a few more textures can come late. Switched on from the menu on a
+  full 12 GB card it can still say that memory is past the budget; it then
+  runs, perhaps unevenly.
+- **Frames are only generated while the game's window has the focus**, and
+  about a second passes after a change before they come.
+- **The first run of every new build stutters** while the driver compiles
+  pipelines (foxhound's README, *Warming up*, says how to make them ahead).
+- "SAVE AND RESTART NOW" can leave the old game's process behind without a
+  window; it goes when the PC restarts.
+- What foxhound lists as wrong (the heat-haze pass left out, hitches in
+  cutscenes) applies here too.
 
----
+## How to run it
 
-## 5. Instalación y Compilación Desde Cero
-
-### Requisitos
-
-- **SO:** Windows 10 (21H2+) o Windows 11 x64.
-- **GPU:** NVIDIA GeForce RTX serie 20 / 30 / 40 / 50 con Direct3D 12 Ultimate (Shader Model 6.6+ y Mesh Shaders).
-- **CPU y Memoria:** Procesador x86-64 con `AVX2` y **32 GB de RAM** (con archivo de paginación gestionado por el sistema).
-- **Herramientas:** Rust (fijado por [`rust-toolchain.toml`](rust-toolchain.toml)) y *Visual Studio C++ Build Tools*.
-
-### Puesta en Marcha
-
-```powershell
-git clone https://github.com/HazardCharlyX/Defeat-Hazard.git
-cd Defeat-Hazard
-copy defeat.example.toml defeat.toml
-```
-
-Configura la ruta externa de tu copia del título en `defeat.toml` (archivo ignorado por Git):
-
-```toml
-[paths]
-game_dir = 'D:\Games\MyTitleDump'
-```
-
-### Compilación Manual con Cargo (`defeat.exe`)
+You need Windows 10 or 11 (x64), a CPU with AVX2, 32 GB of RAM or more, an
+SSD, an NVIDIA GeForce RTX card with a recent driver (RTX 40 or later for frame
+generation, with hardware-accelerated GPU scheduling on; more than 2x needs an
+RTX 50), [Rust](https://rustup.rs) (the toolchain is pinned), the Visual Studio
+Build Tools with "Desktop development with C++", and **your own dump** of the
+title's Xbox Series build v1.0.2.1 (the folder with
+`game_scarlett_master.exe`).
 
 ```powershell
-# Compilar binario de máximo rendimiento (LTO thin, sin diagnósticos)
-cargo build --locked --release --bin defeat
-
-# Compilar binario con telemetría y diagnósticos D3D12
-cargo build --locked --profile diag --features diagnostics --bin defeat
-
-# Comprobar configuración resuelta y aislamiento de rutas
-.\target\release\defeat.exe config
-
-# Precompilar shaders DXIL Wave32 y sellar PSOs manualmente
-.\target\release\defeat.exe shaders
-.\target\release\defeat.exe warm --used
-
-# Seleccionar explícitamente adaptador en equipos con gráficos híbridos
-$env:VICTORY_D3D12_ADAPTER = 'NVIDIA'
-.\target\release\defeat.exe run <ruta-ejecutable> --console series-s --execute
+git clone https://github.com/trustno1-coder/VIctory-NVIDIA
+cd VIctory-NVIDIA
+copy victory.example.toml victory.toml      # then set game_dir to your dump's folder, outside this one
+.\Get-NVIDIA-DLSS.cmd                        # once: NVIDIA's DLSS and frame generation files, about 70 MB
+scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
-### Documentación Técnica Adicional
+The first start builds the layer (a few minutes). `Get-NVIDIA-DLSS.cmd` gets
+NVIDIA's files from
+[NVIDIA-RTX/Streamline](https://github.com/NVIDIA-RTX/Streamline) into
+`nvidia-sdk\` (git-ignored). They are NVIDIA's, under NVIDIA's licences, which
+are saved beside them; this repository does not carry them and may not. Nothing
+is downloaded unless you run that file; `VICTORY_STREAMLINE_DIR` names another
+folder if you have the Streamline SDK already.
 
-- [Arquitectura de Crates, Resolución de Importaciones y Pipeline SSA/DXIL](docs/architecture.md)
-- [Trazado de Rayos BVH en GPU e Iluminación Indirecta en Espacio de Pantalla](docs/ray-tracing.md)
-- [Captura y Reproducción Determinista de Frames D3D12 (`defeat replay`)](docs/replay.md)
-- [Política de Aislamiento de Activos (`xtask policy`)](docs/asset-policy.md)
+`scripts\play-nvidia.ps1` is `scripts\play-foxhound.ps1` under the name this
+fork has always had; its options:
+
+| Option | What |
+|---|---|
+| *(none)* | Series X profile, 2560x1440, DLSS Quality, no frame rate cap, frame generation ready but off |
+| `-FrameGen`, `-FrameGenX 4` | frame generation on from the start, 2 to 6 frames shown for each one rendered |
+| `-Dlss off` / `dlaa` / `balanced` / `performance` | the title's own upscaling, or another DLSS mode |
+| `-Fps 60` | a frame rate cap (30 is the title's own) |
+| `-SeriesS` | the Series S profile: 1280x720 inside, faster, softer |
+| `-Res 1080to1440` / `4k` | scene at 1080p upscaled by the title / the stock 3840x2160 output |
+| `-NoFrameGenReady` | frame generation only with `-FrameGen` (it is otherwise made ready at every start, so the menu can switch it) |
+| `-Build diag` | the diagnostics build (slower; captures, timelines, recording time in the F3 panel) |
+| `-More @{VICTORY_X='1'}` | add or override any switch |
+
+What the F1 menu saved (`victory-settings.txt`) goes over these at every start;
+delete that file to go back to them. Full screen: start the game, then run
+`.\scripts\fullscreen.ps1` in another window. Logs go to
+`%LOCALAPPDATA%\victory\logs`, saves to `%LOCALAPPDATA%\victory\data`.
+
+## How it works, and the findings
+
+- [docs/README-foxhound.md](docs/README-foxhound.md): foxhound's own README
+  (set-up by hand, warming up, its switches).
+- [docs/architecture.md](docs/architecture.md): the layer's parts.
+- [docs/findings.md](docs/findings.md): measurements behind the choices.
+- [docs/dlss.md](docs/dlss.md): DLSS and Frame Generation.
+- [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md): the title's ray tracing
+  and the light estimate.
+- [docs/asset-policy.md](docs/asset-policy.md): what may and may not be in this
+  repository.
+
+## Credits
+
+A tree of other people's work with a little on top; the history is kept.
+
+- **[foxhound](https://github.com/readmet3xt-lab/foxhound)** by
+  readmet3xt-lab: the base of this fork since 2026-11-26, and through it:
+- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
+  contributors: the loader, the runtime services, the Direct3D 12 back end and
+  the shader recompiler.
+- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**,
+  **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**,
+  **[codec-d/cool_fox](https://github.com/codec-d/cool_fox)**,
+  **[DexNom/VIctory](https://github.com/DexNom/VIctory)**,
+  **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**
+  and the others foxhound's README names.
+- Everyone who sent pull requests to this fork before the move; that work is
+  in the history, on the branch that was `main` until then.
+- NVIDIA Streamline, DLSS and Reflex are NVIDIA's; they are loaded at run time
+  from a folder you supply.
+- Much of this fork's code was written with
+  [Claude Code](https://claude.com/claude-code).
+
+## License
+
+GPL-3.0-or-later, as VIctory and foxhound. See [LICENSE](LICENSE); the one file
+that is not covered is named in [docs/asset-policy.md](docs/asset-policy.md).
