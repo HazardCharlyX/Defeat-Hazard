@@ -1,0 +1,28 @@
+[package]
+name = "defeat-core"
+description = "Defeat-Hazard core plumbing: configuration, cache/data paths, asset-policy guard and structured logging."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "victory_core"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+# Lets `VICTORY_LOG` enable debug and trace output.
+diagnostics = []
+
+[lints]
+workspace = true

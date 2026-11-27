@@ -1,0 +1,24 @@
+# Copy to `defeat.toml` (git-ignored) and point it at YOUR files.
+# Every path must be OUTSIDE the repository; the tools refuse otherwise.
+# Environment variables (shown below) take precedence over this file.
+# DEFEAT_CONFIG (or VICTORY_CONFIG) selects a different config file.
+
+[paths]
+# Your own dump of the title.     env: DEFEAT_GAME_DIR / VICTORY_GAME_DIR
+game_dir = 'D:\defeat-data\game'
+
+# PC FSR 4.1.2 upscaler for -Fsr4K.   env: DEFEAT_FIDELITYFX_DIR / VICTORY_FIDELITYFX_DIR
+# fidelityfx_dir = 'D:\defeat-data\fidelityfx-4.1.2'
+
+# Derived data. Default: %LOCALAPPDATA%\defeat\cache (falls back to %LOCALAPPDATA%\victory\cache).
+# env: DEFEAT_CACHE_DIR / VICTORY_CACHE_DIR
+# cache_dir = 'D:\defeat-data\cache'
+
+# Persistent local storage (saves, settings), kept apart from the cache.
+# Default: %LOCALAPPDATA%\defeat\data (falls back to %LOCALAPPDATA%\victory\data).
+# env: DEFEAT_DATA_DIR / VICTORY_DATA_DIR
+# data_dir = 'D:\defeat-data\data'
+
+# Other Xbox Series titles used to test platform-level code.
+# env: DEFEAT_TEST_TITLES / VICTORY_TEST_TITLES (separated by ';')
+test_titles = []

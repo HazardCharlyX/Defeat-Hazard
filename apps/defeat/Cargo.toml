@@ -1,0 +1,42 @@
+[package]
+name = "defeat"
+description = "Defeat-Hazard CLI: inspect, census, AOT shader/PSO compilation and native D3D12 execution."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "defeat"
+path = "src/main.rs"
+
+[dependencies]
+defeat-core.workspace = true
+defeat-pe.workspace = true
+defeat-loader.workspace = true
+defeat-hle.workspace = true
+defeat-shader = { workspace = true, features = ["host"] }
+defeat-game.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "defeat-core/diagnostics",
+    "defeat-hle/diagnostics",
+    "defeat-loader/diagnostics",
+    "defeat-shader/diagnostics",
+]
+
+[lints]
+workspace = true
