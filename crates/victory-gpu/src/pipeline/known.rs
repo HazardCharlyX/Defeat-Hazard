@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn a_torn_end_is_not_read() {
-        let dir = std::env::temp_dir().join(format!("victory-known-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("defeatv2-known-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut bytes = Vec::new();
         for n in 0..3u8 {
