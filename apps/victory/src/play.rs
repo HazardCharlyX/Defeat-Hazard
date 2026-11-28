@@ -145,7 +145,10 @@ const DLSS_MODES: [&str; 5] = ["off", "dlaa", "quality", "balanced", "performanc
 /// is 1920x1080, the scene that mode's share of it (720: the game's own size, and what
 /// it stays at without DLSS: the title's own FidelityFX path from 540 stopped it at the
 /// start, 0xc0000094, a division by zero in the title, 2026-11-28).
-const S_SIZES: [(&str, &str); 4] = [("1080", "dlaa"), ("720", "quality"), ("626", "balanced"), ("540", "performance")];
+/// Only the game's 720 and DLAA's 1080: at 1113x626 (Balanced) the picture flickered all the
+/// time, and 540 is smaller still (RTX 3080, 2026-11-28). Those saved, or a Balanced or
+/// Performance mode, start at 720 with DLSS Quality.
+const S_SIZES: [(&str, &str); 2] = [("1080", "dlaa"), ("720", "quality")];
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct Play {
@@ -1114,7 +1117,8 @@ mod tests {
         assert!(series_s);
         // the Series S profile has no picture size of its own
         assert_eq!(get("VICTORY_NATIVE_1440P"), None);
-        assert_eq!((get("VICTORY_DLSS_MODE"), get("VICTORY_FRAMEGEN_X")), (Some("performance"), Some("6")));
+        // performance is not offered on Series S (it flickered): Quality at the game's 720
+        assert_eq!((get("VICTORY_DLSS_MODE"), get("VICTORY_FRAMEGEN_X")), (Some("quality"), Some("6")));
         assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("80"));
         assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("16667"));
         // a switch with a value is set, an empty one unset; the menu's own choices are not switches
@@ -1127,15 +1131,14 @@ mod tests {
     fn the_series_s_picture_sets_the_scene() {
         let get = |s: &BTreeMap<String, String>, k: &str| s.get(k).cloned();
         let s_menu = |more: &str| parse_menu(&format!("VICTORY_MENU_CONSOLE=series-s\r\n{more}"));
-        // not saved yet: the DLSS mode's size, and the mode as it was
-        let (s, _) = settings(&options(), &s_menu("VICTORY_MENU_DLSS=balanced\r\n"), Some(Path::new("x")));
-        assert_eq!(get(&s, "VICTORY_MENU_S_RES").as_deref(), Some("626"));
-        assert_eq!(get(&s, "VICTORY_DLSS_MODE").as_deref(), Some("balanced"));
-        // 540 with DLSS: its performance mode, whatever the DLSS line held
-        let (s, _) = settings(&options(), &s_menu("VICTORY_MENU_DLSS=quality\r\nVICTORY_MENU_S_RES=540\r\n"), Some(Path::new("x")));
-        assert_eq!(get(&s, "VICTORY_DLSS_MODE").as_deref(), Some("performance"));
-        assert_eq!(get(&s, "VICTORY_MENU_DLSS").as_deref(), Some("performance"));
-        assert_eq!(get(&s, "VICTORY_FSR_PATH"), None);
+        // Balanced or Performance, or their sizes saved: 720 with DLSS Quality (they flickered)
+        for more in ["VICTORY_MENU_DLSS=balanced\r\n", "VICTORY_MENU_DLSS=quality\r\nVICTORY_MENU_S_RES=540\r\n", "VICTORY_MENU_DLSS=balanced\r\nVICTORY_MENU_S_RES=626\r\n"] {
+            let (s, _) = settings(&options(), &s_menu(more), Some(Path::new("x")));
+            assert_eq!(get(&s, "VICTORY_MENU_S_RES").as_deref(), Some("720"), "{more}");
+            assert_eq!(get(&s, "VICTORY_DLSS_MODE").as_deref(), Some("quality"), "{more}");
+            assert_eq!(get(&s, "VICTORY_MENU_DLSS").as_deref(), Some("quality"), "{more}");
+            assert_eq!(get(&s, "VICTORY_FSR_PATH"), None);
+        }
         // DLAA is 1080
         let (s, _) = settings(&options(), &s_menu("VICTORY_MENU_DLSS=dlaa\r\n"), Some(Path::new("x")));
         assert_eq!((get(&s, "VICTORY_DLSS_MODE").as_deref(), get(&s, "VICTORY_MENU_S_RES").as_deref()), (Some("dlaa"), Some("1080")));

@@ -118,11 +118,18 @@ const S_RES: &str = "VICTORY_MENU_S_RES";
 /// The Series S scene sizes and the DLSS mode of each (the picture is 1920x1080). Only DLSS
 /// changes it: the title's own FidelityFX path from 540 stopped it at the start (0xc0000094,
 /// a division by zero in the title, 2026-11-28), so with DLSS off the scene stays at 720.
-const S_MODES: [(&str, &str); 4] = [("1080", "dlaa"), ("720", "quality"), ("626", "balanced"), ("540", "performance")];
+/// Sizes under the game's own 720 are not offered: at 1113x626 (DLSS Balanced) the picture
+/// flickered all the time and the card took 28 to 33 ms a frame against some 17 at 720
+/// (RTX 3080, 2026-11-28); back at 720 it stopped. 540 (Performance) is smaller still.
+const S_MODES: [(&str, &str); 2] = [("1080", "dlaa"), ("720", "quality")];
+/// The DLSS modes the menu offers on Series S: those of [`S_MODES`], and off.
+fn series_s_dlss(mode: &str) -> bool {
+    matches!(mode, "" | "off") || S_MODES.iter().any(|(_, m)| *m == mode)
+}
 const ABOUT_S_RES: [&str; 3] = [
     "THE SIZE THE GAME RENDERS AT. THE PICTURE IS 1920X1080.",
-    "OTHER THAN 720 NEEDS DLSS: THIS SETS ITS MODE (1080 IS",
-    "DLAA, 720 QUALITY, 626 BALANCED, 540 PERFORMANCE).",
+    "1080 IS DLAA, 720 DLSS QUALITY (DLSS OFF: THE GAME).",
+    "SMALLER SIZES MADE THE PICTURE FLICKER: NOT OFFERED.",
 ];
 /// The note after the first Enter on it: the second one does it.
 const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
@@ -163,7 +170,7 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_MENU_CONSOLE", label: "CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (FASTER)")], live: false },
     Item { var: X_RES, label: "SERIES X PICTURE", values: &[("1440", "2560X1440"), ("1080to1440", "1080P TO 1440P"), ("4k", "3840X2160")], live: false },
     // In place of SERIES X PICTURE when CONSOLE is Series S.
-    Item { var: S_RES, label: "SERIES S PICTURE", values: &[("1080", "1920X1080 (DLAA)"), ("720", "1280X720 (THE GAME)"), ("626", "1113X626"), ("540", "960X540 (FASTEST)")], live: false },
+    Item { var: S_RES, label: "SERIES S PICTURE", values: &[("1080", "1920X1080 (DLAA)"), ("720", "1280X720 (THE GAME)")], live: false },
     // The layer's switches.
     Item { var: "VICTORY_DLSS_PRESET", label: "DLSS MODEL", values: &[("", "DEFAULT"), ("k", "K"), ("j", "J"), ("m", "M"), ("l", "L")], live: false },
     Item { var: "VICTORY_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "OFF")], live: false },
@@ -610,7 +617,16 @@ impl Menu {
         let item = &ITEMS[i];
         let n = item.values.len() as isize;
         let now = index_of(item, &self.values[i]).map_or(-1, |x| x as isize);
-        let next = if now < 0 { if step > 0 { 0 } else { n - 1 } } else { (now + step).rem_euclid(n) };
+        let mut next = if now < 0 { if step > 0 { 0 } else { n - 1 } } else { (now + step).rem_euclid(n) };
+        // On Series S, DLSS's modes for the sizes not offered are passed over.
+        let s_only = item.var == DLSS && self.value(CONSOLE) == "series-s";
+        let step1 = if step < 0 { -1 } else { 1 };
+        for _ in 0..n {
+            if !s_only || series_s_dlss(item.values[next as usize].0) {
+                break;
+            }
+            next = (next + step1).rem_euclid(n);
+        }
         self.values[i] = item.values[next as usize].0.to_owned();
         if live(item) {
             self.apply_live(i);
@@ -1161,26 +1177,33 @@ mod tests {
         assert!(shown(&menu, "SERIES S PICTURE") && !shown(&menu, "SERIES X PICTURE"));
         assert_eq!(menu.step(1), s);
         assert_eq!(menu.step(-1), console - 1);
-        // the size and DLSS's mode follow each other on Series S
+        // the size and DLSS's mode follow each other on Series S; only 1080 and 720 are offered
         "quality".clone_into(&mut menu.values[dlss]);
         "720".clone_into(&mut menu.values[s]);
         menu.change(s, 1);
-        assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("626", "balanced"));
+        assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("1080", "dlaa"));
         menu.change(s, 1);
-        assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("540", "performance"));
-        menu.change(dlss, -2);
+        assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("720", "quality"));
+        // DLSS passes over balanced and performance on Series S: quality, dlaa, off
+        menu.change(dlss, 1);
+        assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("1080", "dlaa"));
+        menu.change(dlss, -1);
         assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("720", "quality"));
         // DLSS off is 720, and 720 leaves it off; another size turns DLSS on at its mode
         menu.change(dlss, -1);
         assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("720", "off"));
-        menu.change(s, -1);
+        menu.change(dlss, -1);
         assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("1080", "dlaa"));
         "off".clone_into(&mut menu.values[dlss]);
-        "626".clone_into(&mut menu.values[s]);
+        "720".clone_into(&mut menu.values[s]);
         menu.change(s, -1);
-        assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("720", "off"));
-        menu.change(s, 2);
-        assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("540", "performance"));
+        assert_eq!((menu.values[s].as_str(), menu.values[dlss].as_str()), ("1080", "dlaa"));
+        // Series X keeps every mode
+        "series-x".clone_into(&mut menu.values[console]);
+        "quality".clone_into(&mut menu.values[dlss]);
+        menu.change(dlss, 1);
+        assert_eq!(menu.values[dlss].as_str(), "balanced");
+        "series-s".clone_into(&mut menu.values[console]);
         menu.at = s;
         assert_eq!(&menu.lines()[menu.lines().len() - 5..menu.lines().len() - 2], ABOUT_S_RES);
         for line in ABOUT_S_RES {
