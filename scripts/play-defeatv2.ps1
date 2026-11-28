@@ -6,15 +6,23 @@
 #   .\Defeatv2-RTX3080.cmd -Dlss performance         DLSS Performance (more frames, softer)
 #   .\Defeatv2-RTX3080.cmd -Res 1080to1440           scene at 1920x1080, upscaled to 2560x1440
 #   .\Defeatv2-RTX3080.cmd -SeriesS                  Series S profile (1280x720 inside, faster, softer)
-#   .\Defeatv2-RTX3080.cmd -Fast                     faster list translation (VICTORY_EXACT_FAST and
-#                                                    VICTORY_REFRESH_WAIT_ALL; being tested)
+#   .\Defeatv2-RTX3080.cmd -FrameGen                 AMD FSR 3 frame generation, 2 frames shown for each one
+#                                                    rendered (Get-AMD-FSR.cmd once; DLSS keeps upscaling)
+#   .\Defeatv2-RTX3080.cmd -Preload                  every shader made before the game starts (long, once
+#                                                    per version; the F1 menu's PRELOAD SHADERS does the same)
+#   .\Defeatv2-RTX3080.cmd -Fast                     lazy sweep of buffer views' own copies (VICTORY_EXACT_FAST
+#                                                    and VICTORY_REFRESH_WAIT_ALL; no gain measured on this base)
 #   .\Defeatv2-RTX3080.cmd -Build diag -Timeline 180 trace 3 frames from second 180 (timeline.json + .txt)
 #   .\Defeatv2-RTX3080.cmd -Exe 'D:\...\game_scarlett_master.exe'   another copy than game_dir in the .toml
 #   .\Defeatv2-RTX3080.cmd -More @{VICTORY_AMBIENT='0.6'}            add or override switches
 #
 # DLSS needs NVIDIA's files once: Get-NVIDIA-DLSS.cmd. An RTX 3080 has DLSS Super Resolution but not
-# DLSS Frame Generation (RTX 40 or later), so frame generation is never made ready here: no video memory
-# is held back for it and the whole texture budget of the 10 GB stays the title's.
+# DLSS Frame Generation (RTX 40 or later): its frame generation here is AMD's FSR 3 (2x at most), which needs
+# AMD's files once: Get-AMD-FSR.cmd. Without -FrameGen (or FRAME GENERATION in F1) nothing is made ready and
+# the whole texture budget of the 10 GB stays the title's; with it, a fifth of the budget is left for it.
+#
+# Measured and left out (2026-11-28, RTX 3080 with Resizable BAR): VICTORY_WC_BAR=1 flickered and broke
+# textures (18.8 fps against 24.6), VICTORY_WINDOWS_BAR_MB=512 did not move the copies (25.4 fps, noise).
 #
 # In the game: F1 settings menu, F3 stats panel. What the menu saves goes to victory-settings.txt in the
 # repository's folder and is applied at every start over the options above; delete it to go back to them.
@@ -29,6 +37,9 @@ param(
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'quality',
     # Frames begin every 1/Fps s whatever the title asks (it asks 1/30). 1000: no cap.
     [ValidateRange(1, 1000)][int]$Fps = 1000,
+    # AMD FSR 3 frame generation, 2 frames shown for each one rendered (the only amount FSR 3 gives).
+    [switch]$FrameGen,
+    [switch]$Preload,
     [switch]$Fast,
     [int]$Timeline = 0,
     [switch]$NoBuild,
@@ -36,6 +47,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+# The F1 menu's PRELOAD SHADERS restarts this with VICTORY_PRELOAD=1 (read before the switches are cleared).
+$preload = $Preload -or $env:VICTORY_PRELOAD -eq '1'
 
 # Rust/Cargo on PATH even when started from Explorer.
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
@@ -74,6 +87,8 @@ $fpsWanted = $Fps
 if ($menu.Contains('VICTORY_MENU_CONSOLE')) { $SeriesS = $menu['VICTORY_MENU_CONSOLE'] -eq 'series-s' }
 if ($menu['VICTORY_MENU_RES'] -in '1440', '1080to1440', '4k') { $Res = $menu['VICTORY_MENU_RES'] }
 if ($menu['VICTORY_MENU_DLSS'] -in 'off', 'dlaa', 'quality', 'balanced', 'performance') { $Dlss = $menu['VICTORY_MENU_DLSS'] }
+# 0: off; anything else: on (FSR 3 shows 2 frames for each one rendered on this card).
+if ($menu.Contains('VICTORY_MENU_FRAMEGEN')) { $FrameGen = $menu['VICTORY_MENU_FRAMEGEN'] -match '^[1-6]$' }
 if ($menu['VICTORY_MENU_FPS'] -match '^\d+$' -and [int]$menu['VICTORY_MENU_FPS'] -ge 1 -and [int]$menu['VICTORY_MENU_FPS'] -le 1000) { $fpsWanted = [int]$menu['VICTORY_MENU_FPS'] }
 
 $settings = @{
@@ -102,6 +117,10 @@ $settings = @{
     VICTORY_LEAVE_OUT = '02384a60fda6f2d0,731a39171b568298'
     # Pipelines the title makes are written down, so `defeatv2 warm` can make them ahead
     VICTORY_PIPELINE_BOOK = '1'
+    # Memory stack (skornuta): unused texture slots given back, old allocators taken anew, small buffers packed
+    VICTORY_SLOT_EVICT = '1'
+    VICTORY_ALLOCATOR_TRIM = '1'
+    VICTORY_BUDGET_PACK = '1'
 }
 if (-not $SeriesS) {
     if ($Res -eq '1440') { $settings.VICTORY_NATIVE_1440P = '1' }
@@ -111,9 +130,21 @@ if ($Dlss -ne 'off') {
     $sl = if ($env:VICTORY_STREAMLINE_DIR) { $env:VICTORY_STREAMLINE_DIR } else { Join-Path $repo 'nvidia-sdk\Streamline\bin\x64' }
     if (Test-Path (Join-Path $sl 'sl.interposer.dll')) {
         $settings.VICTORY_DLSS = '1'; $settings.VICTORY_DLSS_MODE = $Dlss; $settings.VICTORY_STREAMLINE_DIR = $sl
-        # RTX 3080: no DLSS Frame Generation (RTX 40 or later). Not made ready, so no video memory is held back.
+        # RTX 3080: no DLSS Frame Generation (RTX 40 or later); FSR 3 below stands in for it.
     } else {
         Write-Host "Sin los archivos de NVIDIA en ${sl}: se juega sin DLSS. Ejecuta Get-NVIDIA-DLSS.cmd una vez (unos 70 MB)." -ForegroundColor DarkYellow
+    }
+}
+if ($FrameGen) {
+    # AMD FSR 3 frame generation (2x). Asked whatever is here: the layer checks the files and the card, and the
+    # start's notice (on the picture for its first 30 s, and in this window) says what runs and why not. On
+    # Series X without DLSS it stays off: the title's own upscaling, which it needs, takes Series S sizes only.
+    $fx = if ($env:VICTORY_FIDELITYFX_DIR) { $env:VICTORY_FIDELITYFX_DIR } else { Join-Path $repo 'amd-sdk\FidelityFX\bin' }
+    $settings.VICTORY_FSR_FRAMEGEN = '1'; $settings.VICTORY_FIDELITYFX_DIR = $fx; $settings.VICTORY_FRAMEGEN_X = '2'
+    # Frame generation takes 1.5 to 2 GB of the card: a fifth of the budget is left out of the textures' room.
+    $settings.VICTORY_TEXTURE_ROOM_PERCENT = '80'
+    if (-not (Test-Path (Join-Path $fx 'amd_fidelityfx_framegeneration_dx12.dll'))) {
+        Write-Host "Sin los archivos de FSR 3 de AMD en ${fx}: ejecuta Get-AMD-FSR.cmd una vez (unos 30 MB)." -ForegroundColor DarkYellow
     }
 }
 if ($Fast) { $settings.VICTORY_EXACT_FAST = '1'; $settings.VICTORY_REFRESH_WAIT_ALL = '1' }
@@ -131,15 +162,17 @@ foreach ($k in $menu.Keys) {
     if ($k -like 'VICTORY_MENU_*') { continue }
     if ($menu[$k]) { $settings[$k] = $menu[$k] } else { $settings.Remove($k) }
 }
-# Frame generation stays off whatever the menu saved: this card does not have it.
-foreach ($k in 'VICTORY_FRAMEGEN', 'VICTORY_FRAMEGEN_X') { $settings.Remove($k) }
+# DLSS Frame Generation stays off whatever the menu saved: this card does not have it (FSR 3 is used instead).
+$settings.Remove('VICTORY_FRAMEGEN')
+if (-not $FrameGen) { foreach ($k in 'VICTORY_FSR_FRAMEGEN', 'VICTORY_FRAMEGEN_X') { $settings.Remove($k) } }
 foreach ($k in $More.Keys) { $settings[$k] = [string]$More[$k] }
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 # For the menu: the current choices, where it saves, and how it starts the game again.
 $settings.VICTORY_MENU_CONSOLE = $console
 $settings.VICTORY_MENU_RES = $Res
 $settings.VICTORY_MENU_DLSS = if ($settings.VICTORY_DLSS -eq '1') { $Dlss } else { 'off' }
-$settings.VICTORY_MENU_FRAMEGEN = '0'
+$settings.VICTORY_MENU_FRAMEGEN = if ($FrameGen) { '2' } else { '0' }
+$settings.VICTORY_MENU_FG_TYPE = 'fsr'
 $settings.VICTORY_MENU_FPS = [string]$fpsWanted
 $settings.VICTORY_MENU_FILE = $menuFile
 $settings.VICTORY_MENU_PLAY = $MyInvocation.MyCommand.Path
@@ -163,7 +196,7 @@ if (-not $NoBuild) {
 if (-not (Test-Path $defeat)) { Write-Host "La compilacion no genero $defeat." -ForegroundColor Red; return }
 
 # Switches left over in this window are cleared; path settings stay (victory.toml gives them otherwise).
-$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_STREAMLINE_DIR'
+$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_STREAMLINE_DIR', 'VICTORY_FIDELITYFX_DIR'
 Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 
@@ -174,11 +207,19 @@ $last = Join-Path $lastDir 'last-run.log'
 $writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
 $header = "# Defeatv2-Hazard console=$console build=$Build switches: " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')
 $writer.WriteLine($header)
-Write-Host "Defeatv2-Hazard | RTX 3080 | $console | $Res | DLSS $($settings.VICTORY_MENU_DLSS) | Fast=$($Fast.IsPresent)" -ForegroundColor Cyan
+Write-Host "Defeatv2-Hazard | RTX 3080 | $console | $Res | DLSS $($settings.VICTORY_MENU_DLSS) | FSR 3 Frame Gen=$($FrameGen.IsPresent) | Fast=$($Fast.IsPresent)" -ForegroundColor Cyan
 Write-Host "Log: $log (copia en $last)" -ForegroundColor Yellow
 $ErrorActionPreference = 'Continue'
 Push-Location $repo   # victory.toml is read from here
 try {
+    if ($preload) {
+        # With this start's switches (the translations depend on them); its lines go to the log too.
+        Write-Host 'Precargando shaders antes de arrancar el juego. Tarda un rato (ver las lineas de abajo).' -ForegroundColor Yellow
+        $began = Get-Date
+        & $defeat preload ([IO.Path]::GetDirectoryName($Exe)) 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine("# preload: $line"); $line }
+        $said = 'Precarga terminada (codigo {0}) en {1:N1} min. Arrancando el juego.' -f $LASTEXITCODE, ((Get-Date) - $began).TotalMinutes
+        $writer.WriteLine("# $said"); Write-Host $said -ForegroundColor Yellow
+    }
     & $defeat run $Exe --console $console --execute 2>&1 | ForEach-Object {
         $line = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
         $writer.WriteLine(($line -replace '\x1b\[[0-9;]*m', ''))

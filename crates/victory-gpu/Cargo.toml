@@ -14,7 +14,7 @@ tracing.workspace = true
 anyhow.workspace = true
 defeatv2-formats.workspace = true
 defeatv2-pipeline.workspace = true
-defeatv2-shader.workspace = true
+defeatv2-shader = { workspace = true, features = ["host"] }
 
 [build-dependencies]
 blake3.workspace = true
