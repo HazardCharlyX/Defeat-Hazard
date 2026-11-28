@@ -54,7 +54,9 @@ param(
     [switch]$Fast,
     [int]$Timeline = 0,
     [switch]$NoBuild,
-    [hashtable]$More = @{}
+    # Switches to add or override: a hashtable from PowerShell, or, through Defeatv2-RTX3080.cmd (where it
+    # arrives as text), NAME=VALUE pairs such as "VICTORY_PORT_CONSTANTS=1" or "@{VICTORY_PORT_CONSTANTS='1'}".
+    [object]$More = @{}
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -141,6 +143,10 @@ $settings = @{
     VICTORY_SLOT_EVICT = '1'
     VICTORY_ALLOCATOR_TRIM = '1'
     VICTORY_BUDGET_PACK = '1'
+    # Renderer port #1: the title's 185 MB 32-bit graphics heap read and written by the card where the title
+    # writes it, with no host copy in the card's memory (2026-11-28, RTX 3080, the same stretch: 18.9 to
+    # 21.1 fps, preparing 29.0 to 26.2 ms, ~550 MB less of the card). -More VICTORY_PORT_CONSTANTS=0: off.
+    VICTORY_PORT_CONSTANTS = '1'
 }
 if (-not $SeriesS) {
     if ($Res -eq '1440') { $settings.VICTORY_NATIVE_1440P = '1' }
@@ -196,7 +202,16 @@ foreach ($k in $menu.Keys) {
 if (-not $FrameGen) { foreach ($k in 'VICTORY_FRAMEGEN', 'VICTORY_FSR_FRAMEGEN', 'VICTORY_FRAMEGEN_X') { $settings.Remove($k) } }
 elseif ($fg -eq 'fsr') { $settings.Remove('VICTORY_FRAMEGEN') }
 else { $settings.Remove('VICTORY_FSR_FRAMEGEN') }
-foreach ($k in $More.Keys) { $settings[$k] = [string]$More[$k] }
+if ($More -is [System.Collections.IDictionary]) {
+    foreach ($k in $More.Keys) { $settings[[string]$k] = [string]$More[$k] }
+} elseif ([string]$More -eq 'System.Collections.Hashtable') {
+    Write-Host '-More @{...} no llega a traves del .cmd: usa -More VICTORY_X=1 (o llama a scripts\play-defeatv2.ps1 directamente).' -ForegroundColor Red
+    return
+} elseif ($null -ne $More) {
+    foreach ($m in [regex]::Matches(([string[]]$More) -join ' ', '([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[''"]?([^\s''";}]*)[''"]?')) {
+        $settings[$m.Groups[1].Value] = $m.Groups[2].Value
+    }
+}
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 # For the menu: the current choices, where it saves, and how it starts the game again.
 $settings.VICTORY_MENU_CONSOLE = $console
