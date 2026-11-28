@@ -9,6 +9,8 @@
 #   .\Defeatv2-RTX3080.cmd -FrameGen                 frame generation: DLSS Frame Generation on an RTX 40/50,
 #                                                    AMD FSR 3 (2x) elsewhere (Get-AMD-FSR.cmd once for it)
 #   .\Defeatv2-RTX3080.cmd -FrameGen -FgType dlss -FrameGenX 4   DLSS Frame Generation, 4x (RTX 50)
+#   .\Defeatv2-RTX3080.cmd -TextureRoom 88           the card's whole use kept under that share of its budget
+#                                                    (unset: the layer's own line; 90 with frame generation)
 #   .\Defeatv2-RTX3080.cmd -Preload                  every shader made before the game starts (long, once
 #                                                    per version; the F1 menu's PRELOAD SHADERS does the same)
 #   .\Defeatv2-RTX3080.cmd -Fast                     lazy sweep of buffer views' own copies (VICTORY_EXACT_FAST
@@ -21,7 +23,7 @@
 # F1) is DLSS Frame Generation where the card has it (RTX 40: 2x, RTX 50: up to 6x) and AMD's FSR 3 (2x at most)
 # elsewhere, as on an RTX 3080; FSR 3 needs AMD's files once: Get-AMD-FSR.cmd. -FgType (or FRAME GEN TYPE in
 # F1) picks one by hand. Without frame generation nothing is made ready and the whole texture budget stays the
-# title's; with it, a fifth of the budget is left for it.
+# title's; with it, the card's whole use is kept under 90 % of its budget (-TextureRoom changes it).
 #
 # Measured and left out (2026-11-28, RTX 3080 with Resizable BAR): VICTORY_WC_BAR=1 flickered and broke
 # textures (18.8 fps against 24.6), VICTORY_WINDOWS_BAR_MB=512 did not move the copies (25.4 fps, noise).
@@ -45,6 +47,9 @@ param(
     # Frames shown for each one rendered: 2 to 6 with DLSS Frame Generation (more than 2 needs an RTX 50; the
     # layer gives no more than the card does), always 2 with FSR 3.
     [ValidateRange(2, 6)][int]$FrameGenX = 2,
+    # Share of the card's budget (percent) its whole use, as Windows counts it, is kept under; 0: the layer's own
+    # line without frame generation, 90 with it.
+    [ValidateRange(0, 97)][int]$TextureRoom = 0,
     [switch]$Preload,
     [switch]$Fast,
     [int]$Timeline = 0,
@@ -154,8 +159,6 @@ if ($FrameGen -and $fg -eq 'dlss' -and $settings.VICTORY_FRAMEGEN -ne '1') {
     Write-Host 'DLSS Frame Generation necesita DLSS (Get-NVIDIA-DLSS.cmd y sin -Dlss off): se juega sin generacion de frames.' -ForegroundColor DarkYellow
 }
 if ($FrameGen -and $fg -eq 'dlss') {
-    # Frame generation takes 1.5 to 2 GB of the card: a fifth of the budget is left out of the textures' room.
-    $settings.VICTORY_TEXTURE_ROOM_PERCENT = '80'
 }
 if ($FrameGen -and $fg -eq 'fsr') {
     # AMD FSR 3 frame generation (2x). Asked whatever is here: the layer checks the files and the card, and the
@@ -163,12 +166,17 @@ if ($FrameGen -and $fg -eq 'fsr') {
     # Series X without DLSS it stays off: the title's own upscaling, which it needs, takes Series S sizes only.
     $fx = if ($env:VICTORY_FIDELITYFX_DIR) { $env:VICTORY_FIDELITYFX_DIR } else { Join-Path $repo 'amd-sdk\FidelityFX\bin' }
     $settings.VICTORY_FSR_FRAMEGEN = '1'; $settings.VICTORY_FIDELITYFX_DIR = $fx; $settings.VICTORY_FRAMEGEN_X = '2'
-    # Frame generation takes 1.5 to 2 GB of the card: a fifth of the budget is left out of the textures' room.
-    $settings.VICTORY_TEXTURE_ROOM_PERCENT = '80'
     if (-not (Test-Path (Join-Path $fx 'amd_fidelityfx_framegeneration_dx12.dll'))) {
         Write-Host "Sin los archivos de FSR 3 de AMD en ${fx}: ejecuta Get-AMD-FSR.cmd una vez (unos 30 MB)." -ForegroundColor DarkYellow
     }
 }
+# Textures' room (2026-11-28). Set, VICTORY_TEXTURE_ROOM_PERCENT weighs the card's whole use as Windows counts it,
+# frame generation's own 1.5 to 2 GB included, against that share of the budget: the 80 this launcher set with
+# frame generation held that memory back twice. On an RTX 5070 (12 GB) with DLSS Frame Generation the card then
+# used at most 8,490 MB of a 10,578 MB budget while 10,600 textures waited in line (6,200 without it). 90 keeps
+# a tenth of the budget free by its own measure. Without frame generation it is left unset: the layer's own line.
+if ($TextureRoom -ge 50) { $settings.VICTORY_TEXTURE_ROOM_PERCENT = [string]$TextureRoom }
+elseif ($FrameGen -and ($settings.VICTORY_FRAMEGEN -eq '1' -or $settings.VICTORY_FSR_FRAMEGEN -eq '1')) { $settings.VICTORY_TEXTURE_ROOM_PERCENT = '90' }
 if ($Fast) { $settings.VICTORY_EXACT_FAST = '1'; $settings.VICTORY_REFRESH_WAIT_ALL = '1' }
 if ($Timeline -gt 0) {
     if ($Build -ne 'diag') {
