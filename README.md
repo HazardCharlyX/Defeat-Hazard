@@ -47,6 +47,12 @@ deja una quinta parte del presupuesto de VRAM libre. DLSS Super Resolution funci
   los 12 hilos de traducción tras un único lock (`ExecuteIndirect` a unos 2 ms por llamada); con `-Fast`
   deja de hacerse en cada fallo y los buffers se crean fuera del lock (52 a 18 µs por llamada en la v1).
   Esta base ya traduce a unos 7,5 µs por llamada sin él, así que queda como opción.
+- **Renderer port 1** (`VICTORY_PORT_CONSTANTS=1`, activo por defecto): el heap gráfico de 32 bits del
+  juego (185 MB) se lee y escribe en su sitio, sin copia propia en la VRAM: unos 550 MB menos de tarjeta.
+- **Renderer port 5** (`VICTORY_PORT_CBV=1`, activo por defecto, sobre la memoria del port 1): los shaders
+  leen los constant buffers del juego en su sitio como bytes, en lugar de copiarlos cada frame a memoria
+  de subida (unas 7.000 tablas y 3,2 MB por frame). Cambia los shaders traducidos: tras activarlo o
+  apagarlo hay que precargar otra vez (`-Preload`). `-More VICTORY_PORT_CBV=0` lo apaga.
 - El lanzador `Defeatv2-RTX3080.cmd` para la RTX 3080 y el nombre en ventana, mensajes y hilos.
 
 ## Resultados en una RTX 3080
@@ -63,6 +69,9 @@ escenas pesadas (cárcel, taller, barco: más de 1.500 draws por frame).
 | **Defeatv2-Hazard** | **Series X, 2560x1440, DLSS Calidad** | **~7,5 µs** | **~18 de media, picos de 24** |
 | Defeatv2-Hazard | Series X, 2560x1440, DLSS Rendimiento (escena 1280x720) | ~7,3 µs | ~17 de media, picos de 28 |
 | Defeatv2-Hazard con `-Fast` | Series X, 2560x1440, DLSS Equilibrado | ~7,3 µs | ~15 de media, picos de 24 |
+| Defeatv2-Hazard con `-Preload`, sin generación de frames | Series X, 2560x1440, DLSS Calidad | — | 18,9 (preparación 29,0 ms) |
+| + renderer port 1 | Series X, 2560x1440, DLSS Calidad | — | 21,1 (preparación 26,2 ms, ~550 MB menos de VRAM) |
+| + renderer port 5 | Series X, 2560x1440, DLSS Calidad | — | 20,7 de media, 24 ya cargado (preparación 22,1 ms) |
 
 Lo que dicen:
 

@@ -42,6 +42,12 @@ impl Slots {
     }
 
     /// Whether it was there.
+    fn has(&self, slot: u32) -> bool {
+        self.0
+            .get(slot as usize / 64)
+            .is_some_and(|bits| bits.load(std::sync::atomic::Ordering::Acquire) & (1 << (slot % 64)) != 0)
+    }
+
     fn remove(&self, slot: u32) -> bool {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         let bit = 1 << (slot % 64);
@@ -145,6 +151,10 @@ pub(crate) struct HostHeap {
     /// them are not null.
     raw: u32,
     twins: Vec<std::sync::atomic::AtomicBool>,
+    /// Renderer port 5 (`crate::port_cbv`), on a heap without raw twins: the
+    /// slots that hold a constant buffer as a raw view, which translated
+    /// shaders read as raw bytes; a refill of one keeps it so.
+    raw_cbv: Slots,
     /// When each slot was written last (with `crate::book`; else empty).
     #[cfg(feature = "diagnostics")]
     written: Vec<std::sync::atomic::AtomicU32>,
@@ -2079,6 +2089,7 @@ impl HostHeap {
             sampler,
             raw,
             twins: (0..if raw == 0 { 0 } else { count + extra }).map(|_| std::sync::atomic::AtomicBool::new(false)).collect(),
+            raw_cbv: Slots::new(if sampler || raw != 0 || !crate::port_cbv::on() { 0 } else { (count + extra) as usize }),
             #[cfg(feature = "diagnostics")]
             written: (0..if sampler || !crate::book::on() { 0 } else { size })
                 .map(|_| std::sync::atomic::AtomicU32::new(0))
@@ -3790,10 +3801,64 @@ impl HostHeap {
     /// chunks go back to the pool and are freed past its limit: session n02
     /// lost the device to a page fault in the memory of three freed ones.
     /// `VICTORY_SLOT_HOLDS=0`: only the list holds it, as before.
+    /// Whether the heap keeps raw twins of its slots (`raw_twins`).
+    pub(crate) fn has_raw_twins(&self) -> bool {
+        self.raw != 0
+    }
+
+    /// A constant buffer of `size` bytes at `gpu` of `buffer` in slot `index`,
+    /// in the form it had (renderer port 5: a raw view, if the slot held one).
     pub(crate) fn constant_at(&self, index: u32, buffer: &ID3D12Resource, gpu: u64, size: u32) {
+        self.constant_at_inner(index, buffer, gpu, size, self.raw_cbv.has(index));
+    }
+
+    /// [`Self::constant_at`] in the form asked: `raw_cbv`, a raw view that
+    /// translated shaders read as raw bytes (renderer port 5, a heap without
+    /// raw twins), else a constant buffer view. A refill keeps the form.
+    pub(crate) fn constant_at_mode(&self, index: u32, buffer: &ID3D12Resource, gpu: u64, size: u32, raw_cbv: bool) {
+        let raw_cbv = raw_cbv && self.raw == 0;
+        if raw_cbv {
+            self.raw_cbv.put(index);
+        } else {
+            self.raw_cbv.remove(index);
+        }
+        self.constant_at_inner(index, buffer, gpu, size, raw_cbv);
+    }
+
+    fn constant_at_inner(&self, index: u32, buffer: &ID3D12Resource, gpu: u64, size: u32, raw_cbv: bool) {
         static HOLDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let holds = *HOLDS.get_or_init(|| std::env::var_os("VICTORY_SLOT_HOLDS").is_none_or(|v| v != "0"));
         let Some(host) = host() else { return };
+        if raw_cbv && self.raw == 0 {
+            // Renderer port 5 on a heap without raw twins: the slot is a raw
+            // view of the bytes, which the translated shaders read as such.
+            let bytes = constant_bytes(size);
+            // SAFETY: a live buffer.
+            let base = unsafe { buffer.GetGPUVirtualAddress() };
+            if bytes == 0 || gpu < base {
+                null_buffer_view(self.at(index));
+            } else {
+                let raw = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32_TYPELESS,
+                    ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_SRV {
+                            FirstElement: (gpu - base) / 4,
+                            NumElements: bytes / 4,
+                            StructureByteStride: 0,
+                            Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                        },
+                    },
+                };
+                // SAFETY: a slot of our heap; the range lies in `buffer`.
+                unsafe { host.device.CreateShaderResourceView(buffer, Some(&raw), self.at(index)) };
+            }
+            self.put(index);
+            self.write_stride(index, 0);
+            self.keep(index, holds.then(|| buffer.clone()));
+            return;
+        }
         let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
             BufferLocation: gpu,
             SizeInBytes: constant_bytes(size),
@@ -3830,6 +3895,48 @@ impl HostHeap {
         // After the descriptor: what it showed is let go when nothing shows
         // it any more.
         self.keep(index, holds.then(|| buffer.clone()));
+    }
+
+    /// Renderer port 5 (`crate::port_cbv`), on a heap without raw twins:
+    /// makes slot `index` (a dynamic one) a raw view of the constant buffer
+    /// of `size` bytes at `gpu` of `buffer` (title memory in place), which
+    /// translated shaders read as raw bytes: nothing is copied. False, and
+    /// nothing made, where it cannot be (a heap with raw twins, an address
+    /// off 16 bytes or outside the buffer): the caller copies as before.
+    pub(crate) fn constant_raw_at(&self, index: u32, buffer: &ID3D12Resource, gpu: u64, size: u32) -> bool {
+        if self.raw != 0 {
+            return false;
+        }
+        let Some(host) = host() else { return false };
+        // SAFETY: a live buffer.
+        let (base, width) = unsafe { (buffer.GetGPUVirtualAddress(), buffer.GetDesc().Width) };
+        let Some(offset) = gpu.checked_sub(base).filter(|&o| o < width && crate::port_cbv::raw_ok(o)) else {
+            return false;
+        };
+        let bytes = u64::from(constant_bytes(size)).min(width - offset) & !3;
+        if bytes == 0 {
+            return false;
+        }
+        let raw = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32_TYPELESS,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_SRV {
+                    FirstElement: offset / 4,
+                    NumElements: (bytes / 4) as u32,
+                    StructureByteStride: 0,
+                    Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                },
+            },
+        };
+        self.raw_cbv.put(index);
+        // SAFETY: a slot of our heap; the range lies in the live buffer.
+        unsafe { host.device.CreateShaderResourceView(buffer, Some(&raw), self.at(index)) };
+        self.put(index);
+        self.write_stride(index, 0);
+        self.keep(index, Some(buffer.clone()));
+        true
     }
 
     /// Where a descriptor for slot `index` is made, then [`HostHeap::put`]:

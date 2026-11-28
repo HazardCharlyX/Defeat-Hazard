@@ -147,6 +147,12 @@ $settings = @{
     # writes it, with no host copy in the card's memory (2026-11-28, RTX 3080, the same stretch: 18.9 to
     # 21.1 fps, preparing 29.0 to 26.2 ms, ~550 MB less of the card). -More VICTORY_PORT_CONSTANTS=0: off.
     VICTORY_PORT_CONSTANTS = '1'
+    # Renderer port #5, on port #1's memory: shaders read the title's constant buffers there as raw bytes, so
+    # ~7,000 tables a frame (3.2 MB) are no longer copied to 256-byte-aligned upload memory (2026-11-28, RTX
+    # 3080, the same stretch: preparing 26.2 to 22.1 ms, copies 9.7 to 8.8 ms). It changes the translated
+    # shaders, so the shader cache is keyed on it: run -Preload once after turning it on or off.
+    # -More VICTORY_PORT_CBV=0: off.
+    VICTORY_PORT_CBV = '1'
 }
 if (-not $SeriesS) {
     if ($Res -eq '1440') { $settings.VICTORY_NATIVE_1440P = '1' }
