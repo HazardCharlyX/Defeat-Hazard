@@ -100,6 +100,13 @@ $fpsWanted = $Fps
 if ($menu.Contains('VICTORY_MENU_CONSOLE')) { $SeriesS = $menu['VICTORY_MENU_CONSOLE'] -eq 'series-s' }
 if ($menu['VICTORY_MENU_RES'] -in '1440', '1080to1440', '4k') { $Res = $menu['VICTORY_MENU_RES'] }
 if ($menu['VICTORY_MENU_DLSS'] -in 'off', 'dlaa', 'quality', 'balanced', 'performance') { $Dlss = $menu['VICTORY_MENU_DLSS'] }
+# Series S picture (F1 > SERIES S PICTURE): the scene's size, which with DLSS on is DLSS's mode, as defeatv2.exe's
+# own play does. This launcher neither read it nor gave it to the menu, so the menu's row started blank and a 720
+# picked there put DLSS back to Quality while Balanced looked chosen (2026-11-28).
+$sSizes = [ordered]@{ '1080' = 'dlaa'; '720' = 'quality'; '626' = 'balanced'; '540' = 'performance' }
+$sRes = [string]$menu['VICTORY_MENU_S_RES']
+if (-not $sSizes.Contains($sRes)) { $sRes = @($sSizes.Keys | Where-Object { $sSizes[$_] -eq $Dlss }) + '720' | Select-Object -First 1 }
+if ($SeriesS -and $Dlss -ne 'off') { $Dlss = $sSizes[$sRes] }
 # 0: off; 2 to 6: that many frames shown for each one rendered (1, from an older file: 2).
 if ($menu.Contains('VICTORY_MENU_FRAMEGEN')) {
     $FrameGen = $menu['VICTORY_MENU_FRAMEGEN'] -match '^[1-6]$'
@@ -223,6 +230,7 @@ $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 $settings.VICTORY_MENU_CONSOLE = $console
 $settings.VICTORY_MENU_RES = $Res
 $settings.VICTORY_MENU_DLSS = if ($settings.VICTORY_DLSS -eq '1') { $Dlss } else { 'off' }
+$settings.VICTORY_MENU_S_RES = if ($settings.VICTORY_DLSS -eq '1') { $sRes } else { '720' }
 $settings.VICTORY_MENU_FRAMEGEN = if (-not $FrameGen) { '0' } elseif ($fg -eq 'dlss') { [string]$FrameGenX } else { '2' }
 $settings.VICTORY_MENU_FG_TYPE = $FgType
 $settings.VICTORY_MENU_FPS = [string]$fpsWanted
