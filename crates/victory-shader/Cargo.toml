@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 thiserror.workspace = true
 zlib-rs.workspace = true
+# The containers' hashes as runs name them (`VICTORY_WAVE_WIDE_ONLY`).
+blake3.workspace = true
 
 [features]
 # Host D3D12 pipeline checks (`emit::host`).

@@ -475,6 +475,43 @@ pub struct UserData {
 /// already translated came out changed (an extra evaluation in each), for
 /// the sake of 9 that did not translate.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    // The container's hash as runs name it, for `VICTORY_WAVE_WIDE_ONLY` ([`wide_listed`]).
+    let hash = blake3::hash(container).to_hex()[..16].to_owned();
+    let was = CONTAINER_HASH.replace(hash);
+    let made = translate_hashed(container);
+    CONTAINER_HASH.set(was);
+    made
+}
+
+thread_local! {
+    /// The first 16 hex digits of the BLAKE3 hash of the container being
+    /// translated on this thread (as the runs' logs name shaders), if any.
+    static CONTAINER_HASH: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Whether the container being translated is one of `VICTORY_WAVE_WIDE_ONLY`'s
+/// (hash prefixes, comma separated; by default `a10179ab7eda0dc3`): its
+/// per-lane branches are taken wave-wide ([`widen`]) as for the scene kernels
+/// below, though `VICTORY_WAVE_WIDE` is not on for every program. That compute
+/// program (a wave reduction where not every lane runs, groups of 64) did not
+/// translate on 32-lane hosts in any other form, and its dispatches were
+/// dropped every frame; widened, it translates as Wave32 (17 branches wave-wide;
+/// it was on Defeat-Hazard v1's list too). An empty value lists none.
+fn wide_listed() -> bool {
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let list = LIST.get_or_init(|| {
+        std::env::var("VICTORY_WAVE_WIDE_ONLY")
+            .unwrap_or_else(|_| "a10179ab7eda0dc3".to_owned())
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    !list.is_empty()
+        && CONTAINER_HASH.with_borrow(|h| !h.is_empty() && list.iter().any(|prefix| h.starts_with(prefix.as_str())))
+}
+
+fn translate_hashed(container: &[u8]) -> Result<HostShader, ShaderError> {
     match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container))
@@ -682,7 +719,7 @@ fn emit_once(
             )
             || matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 128)
                 && c.digest == [0x50, 0xcf, 0x28, 0x32, 0x8b, 0x58, 0x05, 0x3d, 0xa8, 0x9a, 0x8d, 0xa0, 0x1a, 0xa1, 0x23, 0xc6];
-        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        let wide_on = wide_option.as_ref().map_or(scene_kernel || wide_listed(), |v| v == "1");
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
@@ -767,6 +804,57 @@ fn emit_once(
                 }
                 let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                 report("local waves (APPROXIMATE, any mask)", &local);
+                if done(&local) {
+                    return local.map(|(shader, _)| shader);
+                }
+            }
+        }
+        // Final fallback on 32-lane hosts (NVIDIA) when `lds_meetings` kept
+        // `WaveSize(64)` because a per-lane region both reads and writes LDS
+        // (which D3D12 always refuses on Wave32 adapters): synchronize at
+        // region boundaries and in whole-group blocks so the compute program
+        // runs as Wave32 instead of being lost (Defeat-Hazard v1).
+        // `VICTORY_RELAXED_LDS=0` leaves such programs untranslated, as before.
+        let relaxed_on = std::env::var_os("VICTORY_RELAXED_LDS").is_none_or(|v| v != "0");
+        if local_on && !strict && relaxed_on {
+            let deep = if std::env::var_os("VICTORY_WAVE_DEEP_SKIPS").is_none_or(|v| v != "0") {
+                form("without skips, scalars followed", ir::without_skips(p, true))
+            } else {
+                None
+            };
+            for (name, f) in [("without skips, scalars followed", &deep)]
+                .into_iter()
+                .chain(forms.iter().map(|(n, f)| (*n, f)))
+            {
+                if let Some((p, st, io, res)) = f {
+                    let relaxed = lower::with_relaxed_lds(|| emit_program(c, native, p, st, io, res));
+                    report(&format!("relaxed LDS region barriers, {name}"), &relaxed);
+                    if done(&relaxed) {
+                        return relaxed.map(|(shader, _)| shader);
+                    }
+                }
+            }
+            let relaxed = lower::with_relaxed_lds(|| emit_program(c, native, p, st, io, res));
+            report("relaxed LDS region barriers", &relaxed);
+            if done(&relaxed) {
+                return relaxed.map(|(shader, _)| shader);
+            }
+            if !exact_only {
+                for (name, f) in &forms {
+                    if let Some((p, st, io, res)) = f {
+                        let local = lower::with_relaxed_lds(|| {
+                            lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res))
+                        });
+                        report(&format!("relaxed LDS + local waves (APPROXIMATE), {name}"), &local);
+                        if done(&local) {
+                            return local.map(|(shader, _)| shader);
+                        }
+                    }
+                }
+                let local = lower::with_relaxed_lds(|| {
+                    lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res))
+                });
+                report("relaxed LDS + local waves (APPROXIMATE)", &local);
                 if done(&local) {
                     return local.map(|(shader, _)| shader);
                 }

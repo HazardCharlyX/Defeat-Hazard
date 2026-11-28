@@ -1237,7 +1237,9 @@ fn lds_meetings(
             }
         }
     }
-    if (0..n).any(|r| reads[r] && writes[r]) {
+    // (Not under [`with_relaxed_lds`]: the last resort on 32-lane hosts syncs at
+    // the region boundaries anyway.)
+    if !RELAXED_LDS.get() && (0..n).any(|r| reads[r] && writes[r]) {
         return None;
     }
     let mut meet = vec![(false, false); n];
@@ -1304,6 +1306,8 @@ thread_local! {
     static LOCAL_WAVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_local_waves_any`].
     static LOCAL_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_relaxed_lds`].
+    static RELAXED_LDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_pair_meetings`].
     static PAIR_MEETINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1332,6 +1336,19 @@ pub(super) fn with_pair_meetings<R>(f: impl FnOnce() -> R) -> R {
 /// nanoseconds; the partner, in the same group on the same unit, is at most a memory
 /// fetch behind.
 const MEETING_POLLS: u32 = 1 << 12;
+
+/// Runs `f` allowing [`lds_meetings`] to synchronize at non-all-lane region
+/// boundaries even when a per-lane region both reads and writes LDS: only the
+/// last resort on 32-lane hosts (NVIDIA), where a program left at
+/// `WaveSize(64)` is refused by D3D12 and its dispatches dropped every frame
+/// (Defeat-Hazard v1; in Defeatv2 runs, compute programs 6b82bc7d22016cb5 and
+/// a10179ab7eda0dc3 went untranslated without it).
+pub(super) fn with_relaxed_lds<R>(f: impl FnOnce() -> R) -> R {
+    let was = RELAXED_LDS.replace(true);
+    let r = f();
+    RELAXED_LDS.set(was);
+    r
+}
 
 /// As [`with_local_waves`], with every other use of a lane mask as a number
 /// and every lane read and write taken per host wave too: the program runs
