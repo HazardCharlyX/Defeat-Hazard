@@ -125,7 +125,9 @@ if ($menu['VICTORY_MENU_FPS'] -match '^\d+$' -and [int]$menu['VICTORY_MENU_FPS']
 $settings = @{
     # Submission and copy machinery
     VICTORY_THIN = '1'; VICTORY_JOIN_PARTS = '8'; VICTORY_RELAY = '2'; VICTORY_RELAY_COPY = '1'; VICTORY_WIDE_BACK = '1'
-    VICTORY_CARD_REHASH_RUNS = '1'; VICTORY_JOIN_COPIES = '1'; VICTORY_CARD_STEPS = '2'; VICTORY_CARD_AWAKE = '1'
+    VICTORY_CARD_REHASH_RUNS = '1'; VICTORY_JOIN_COPIES = '1'; VICTORY_CARD_STEPS = '2'
+    # (Not VICTORY_CARD_AWAKE, as VIctory-NVIDIA's play: slower in the game, 17.4 fps against 19.0 on an RTX 4070
+    # Ti SUPER, and it held a menu back.)
     VICTORY_CARD_BUFFERS_MIN_KB = '64'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_INDIRECT_BATCH = '2'
     VICTORY_UPLOAD_AHEAD = '1'; VICTORY_SHOW_AFTER = '1'; VICTORY_MAP_THREADS = '1'
     # From VIctory-NVIDIA (2026-11-29), as its own play sets them: textures picked by index get up to 8 ms
@@ -143,8 +145,9 @@ $settings = @{
     # Descriptor heaps' records
     VICTORY_HEAP_SYNC_FIRST = '1'; VICTORY_SYNC_IN_PLACE = '1'; VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'
     VICTORY_HEAP_SYNC_AT_SUBMIT = '1'
-    # Light without the title's ray tracing: an estimate of indirect light and of reflections
-    VICTORY_AMBIENT = '0.8'; VICTORY_AMBIENT_AIR = '1.5'; VICTORY_AMBIENT_SPECULAR = '1'
+    # Light without the title's ray tracing: an estimate of indirect light (not of reflections, as VIctory-NVIDIA's
+    # play: VICTORY_AMBIENT_SPECULAR painted whole vehicles green or purple; F1 REFLECTION ESTIMATE turns it on)
+    VICTORY_AMBIENT = '0.8'; VICTORY_AMBIENT_AIR = '1.5'
     # Ray walks over structures the title never built miss (no purple light on plants); NaN or infinite colours
     # are written as 0 (no black patches in bloom and DLSS's history). Both change the shaders: -Preload.
     VICTORY_BVH_MISS = '1'; VICTORY_NAN_SCRUB = '1'
