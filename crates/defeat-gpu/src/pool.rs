@@ -163,6 +163,16 @@ impl Ranges {
         Ranges(BTreeMap::from([(0, size)]))
     }
 
+    /// Whether [`Ranges::take`] would find a place.
+    fn fits(&self, len: u64, align: u64) -> bool {
+        self.0.iter().any(|(&start, &size)| start.next_multiple_of(align) + len <= start + size)
+    }
+
+    /// The free bytes.
+    fn free(&self) -> u64 {
+        self.0.values().sum()
+    }
+
     /// The lowest place for `len` bytes at a multiple of `align`.
     fn take(&mut self, len: u64, align: u64) -> Option<u64> {
         let (start, size, at) = self.0.iter().find_map(|(&start, &size)| {
@@ -232,11 +242,40 @@ struct Pool<B> {
     /// Blocks being made ahead by a thread outside the lock ([`take_from`]),
     /// counted as empty ones so that no two threads make the same one.
     making_ahead: usize,
+    /// Whether pieces go to the fullest block with room ([`pack_on`]).
+    packs: bool,
+}
+
+/// Whether the texture pool cuts a piece from the fullest block that has
+/// room for it, not the first (`DEFEAT_POOL_PACK=1`; off by default;
+/// docs/experimentos.md). Textures let go of under the room line leave holes
+/// in every block alike, and a block goes back to Windows only when it is
+/// empty: run_1_vram (room 88 %) held 2.0 GB of holes in 64 MiB blocks and
+/// the card's memory in use did not go down. Filling the fullest first lets
+/// the emptiest drain, and go.
+fn pack_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DEFEAT_POOL_PACK").is_some_and(|v| v == "1"))
 }
 
 impl<B: Clone> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
-        Pool { blocks: Vec::new(), free_bytes: 0, resting: VecDeque::new(), spare: 0, most, retry_growth_at: 0, making_ahead: 0 }
+        Pool {
+            blocks: Vec::new(),
+            free_bytes: 0,
+            resting: VecDeque::new(),
+            spare: 0,
+            most,
+            retry_growth_at: 0,
+            making_ahead: 0,
+            packs: false,
+        }
+    }
+
+    /// The same, filling the fullest block first with [`pack_on`].
+    const fn packing(mut self) -> Pool<B> {
+        self.packs = true;
+        self
     }
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
@@ -293,7 +332,25 @@ impl<B: Clone> Pool<B> {
         }
         self.rested(now);
         let mut found = None;
+        if self.packs && pack_on() {
+            // The ripe block with the fewest free bytes that has a place.
+            let fullest = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    let b = b.as_ref()?;
+                    (ripe.is(b) && b.free.fits(len, align)).then(|| (b.free.free(), i))
+                })
+                .min();
+            if let Some((_, i)) = fullest {
+                found = self.blocks[i].as_mut().and_then(|b| Some((i, b.free.take(len, align)?)));
+            }
+        }
         for (i, block) in self.blocks.iter_mut().enumerate() {
+            if found.is_some() {
+                break;
+            }
             if let Some(block) = block
                 && ripe.is(block)
                 && let Some(start) = block.free.take(len, align)
@@ -462,7 +519,7 @@ struct Upload(ID3D12Resource, *mut u8);
 // SAFETY: the mapping is written by the owners of its pieces, each its own.
 unsafe impl Send for Upload {}
 
-static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
+static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT).packing());
 static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::new(STAGING_KEPT));
 static UPLOADS: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(BUFFERS_KEPT));
 static SHARED: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(BUFFERS_KEPT));
@@ -1398,6 +1455,41 @@ mod tests {
         let c = pool.census();
         assert_eq!((c.resting, c.free, c.ranges, c.largest, c.wide), (0, BLOCK / 2, 1, BLOCK / 2, BLOCK / 2));
         assert_eq!(c.full, [0, 0, 1, 0]);
+    }
+
+    /// With [`pack_on`] a piece goes to the fullest block with room, so a
+    /// block that holds little drains and goes back once its last piece
+    /// does; without it, the first block with room.
+    #[test]
+    fn packing_fills_the_fullest_block_and_lets_the_emptiest_drain() {
+        let mut pool: Pool<u32> = Pool::new(0).packing();
+        pool.packs = true;
+        // Two blocks: the first a quarter full, the second three quarters.
+        let (a, ..) = pool.take(BLOCK / 2, 1, 0, || Some(1)).unwrap();
+        let (b, ..) = pool.take(BLOCK / 2, 1, 0, || Some(1)).unwrap();
+        let (c, ..) = pool.take(BLOCK / 2, 1, 0, || Some(2)).unwrap();
+        let (d, ..) = pool.take(BLOCK / 4, 1, 0, || Some(2)).unwrap();
+        assert_eq!((a.block, b.block, c.block, d.block), (0, 0, 1, 1));
+        pool.give(b, 0);
+        pool.reclaim(REST, 0, false);
+        // A quarter: the second block (a quarter free) before the first (half).
+        let full = |pool: &mut Pool<u32>| {
+            let mut ranges: Vec<_> = pool.blocks.iter().flatten().map(|b| b.free.free()).collect();
+            ranges.sort_unstable();
+            ranges
+        };
+        assert_eq!(full(&mut pool), [BLOCK / 4, BLOCK / 2]);
+        if pack_on() {
+            let (e, ..) = pool.take(BLOCK / 4, 1, REST, || None).unwrap();
+            assert_eq!(e.block, 1);
+            // The first block's last piece goes, and so does the block.
+            pool.give(a, REST);
+            pool.reclaim(2 * REST, 0, true);
+            assert_eq!(pool.blocks.iter().flatten().count(), 1);
+        } else {
+            let (e, ..) = pool.take(BLOCK / 4, 1, REST, || None).unwrap();
+            assert_eq!(e.block, 0);
+        }
     }
 
     #[test]
