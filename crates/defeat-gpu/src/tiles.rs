@@ -42,6 +42,10 @@
 //!   the title lets go of, or that turns out to be the next texture's,
 //!   keeps its tiles; it is hidden by the views and written with zeros at
 //!   the next upload. Its tiles go back when the host copy does.
+//!   With `DEFEAT_LEVELS_FREE=1` (an experiment, off by default) a level
+//!   the title lets go of is mapped to nothing at the next upload and its
+//!   tiles go back to the pool once the submissions running then have
+//!   finished; levels the card writes keep theirs ([`free_levels`]).
 //!
 //! Only for a texture the title places in memory and fills, two-dimensional,
 //! one layer, more than one level, of [`floor`] bytes or more, whose memory
@@ -237,14 +241,52 @@ fn give_back(index: usize, runs: &[(u32, u32)]) {
     }
 }
 
+/// Whether levels the title lets go of give their tiles back
+/// (`DEFEAT_LEVELS_FREE=1`; off by default; docs/experimentos.md).
+fn free_levels() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DEFEAT_LEVELS_FREE").is_some_and(|v| v == "1"))
+}
+
+/// Runs taken back from a texture's levels, kept with the texture until the
+/// submissions that may still read through the old mappings have finished.
+struct ReturnedTiles {
+    _texture: ID3D12Resource,
+    runs: Vec<(u32, usize, u32, u32)>,
+}
+
+impl Drop for ReturnedTiles {
+    fn drop(&mut self) {
+        let bytes = return_runs(&self.runs);
+        STATS[2].fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
+/// Gives `runs` back to their heaps; the bytes they held.
+fn return_runs(runs: &[(u32, usize, u32, u32)]) -> u64 {
+    let mut bytes = 0;
+    let mut by_heap: std::collections::BTreeMap<usize, Vec<(u32, u32)>> = std::collections::BTreeMap::new();
+    for &(_, index, start, tiles) in runs {
+        by_heap.entry(index).or_default().push((start, tiles));
+        bytes += u64::from(tiles) * TILE;
+    }
+    for (index, runs) in by_heap {
+        give_back(index, &runs);
+    }
+    bytes
+}
+
+/// Bytes of tiles [`Tiled::unmap_unheld`] has taken back, since the start.
+pub(crate) static FREED: AtomicU64 = AtomicU64::new(0);
+
 /// What is given so far to one texture.
 struct Given {
     /// Per level with tiles of its own: whether it has them.
     levels: Vec<bool>,
     /// Whether the small levels the card packs together have theirs.
     packed: bool,
-    /// The runs taken: the heap's place, first tile, tiles.
-    runs: Vec<(usize, u32, u32)>,
+    /// The runs taken: subresource, the heap's place, first tile, tiles.
+    runs: Vec<(u32, usize, u32, u32)>,
 }
 
 /// A host texture made without memory, and the tiles its levels have been
@@ -271,6 +313,9 @@ pub(crate) struct Tiled {
     /// The levels a recorded list of the card's own writes has already
     /// written with zeros first ([`Tiled::claim`]).
     claimed: AtomicU32,
+    /// Levels a recorded list of the card's writes named: they keep their
+    /// tiles with [`free_levels`] (a partial write may rely on them).
+    card_targets: AtomicU32,
 }
 
 impl Tiled {
@@ -337,6 +382,7 @@ impl Tiled {
             held: AtomicU32::new(0),
             card: AtomicU32::new(0),
             claimed: AtomicU32::new(0),
+            card_targets: AtomicU32::new(0),
         })
     }
 
@@ -376,11 +422,63 @@ impl Tiled {
         self.held.store(held, Ordering::Relaxed);
         let card = self.card.load(Ordering::Relaxed);
         let named = held | card;
+        if free_levels() {
+            self.unmap_unheld(&mut given, queue, texture, named | self.card_targets.load(Ordering::Relaxed));
+        }
         // The levels the card itself writes are few and are not kept
         // waiting: a write of the card's into no memory is lost.
         let changed = self.give_locked(&mut given, queue, device, texture, named, if room { named } else { card });
         let missing = self.without_locked(&given, named) != 0;
         (changed, missing)
+    }
+
+    /// With [`free_levels`]: maps the levels with tiles that are not in
+    /// `keep` to nothing, and hands their runs to [`ReturnedTiles`], which
+    /// gives them back once the submissions running now have finished.
+    /// (From a friend's copy (Ramonsin), ported as an experiment.)
+    fn unmap_unheld(&self, given: &mut Given, queue: &ID3D12CommandQueue, texture: &ID3D12Resource, keep: u32) {
+        let first_packed = self.standard.len() as u32;
+        let mut dropped = 0u32;
+        for subresource in 0..=first_packed {
+            let (mapped, tiles, mask) = if subresource == first_packed {
+                (&mut given.packed, self.packed, self.every_level() & (u32::MAX << first_packed))
+            } else {
+                (&mut given.levels[subresource as usize], self.standard[subresource as usize], 1 << subresource)
+            };
+            if !*mapped || tiles == 0 || keep & mask != 0 {
+                continue;
+            }
+            let at = D3D12_TILED_RESOURCE_COORDINATE { Subresource: subresource, ..Default::default() };
+            let size = D3D12_TILE_REGION_SIZE { NumTiles: tiles, ..Default::default() };
+            let flag = D3D12_TILE_RANGE_FLAG_NULL;
+            let began = std::time::Instant::now();
+            // SAFETY: a live reserved texture; the same level (or packed
+            // group) that was mapped, one NULL range over all its tiles.
+            unsafe {
+                queue.UpdateTileMappings(
+                    texture,
+                    1,
+                    Some(&raw const at),
+                    Some(&raw const size),
+                    None::<&ID3D12Heap>,
+                    1,
+                    Some(&raw const flag),
+                    None,
+                    Some(&raw const tiles),
+                    D3D12_TILE_MAPPING_FLAG_NONE,
+                );
+            }
+            STATS[6].fetch_add(1, Ordering::Relaxed);
+            STATS[7].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+            crate::host::tiles_mapped_on(queue);
+            *mapped = false;
+            dropped |= 1 << subresource;
+        }
+        if dropped != 0 {
+            let runs: Vec<_> = given.runs.extract_if(.., |run| dropped & (1 << run.0) != 0).collect();
+            FREED.fetch_add(runs.iter().map(|run| u64::from(run.3) * TILE).sum(), Ordering::Relaxed);
+            crate::host::retire(ReturnedTiles { _texture: texture.clone(), runs });
+        }
     }
 
     /// At the submission of a list in which the card itself writes the
@@ -448,6 +546,7 @@ impl Tiled {
     /// zeros before the card's own write, so that what the write does not
     /// cover is not what the tiles' last owner left.
     pub(crate) fn claim(&self, levels: u32) -> u32 {
+        self.card_targets.fetch_or(levels, Ordering::Relaxed);
         let fresh = self.without(levels);
         fresh & !self.claimed.fetch_or(fresh, Ordering::Relaxed)
     }
@@ -575,7 +674,7 @@ impl Tiled {
                 None => given.packed = true,
             }
             for &(start, count) in &runs {
-                given.runs.push((index, start, count));
+                given.runs.push((subresource, index, start, count));
             }
             STATS[2].fetch_add(u64::from(tiles) * TILE, Ordering::Relaxed);
             STATS[5].fetch_add(1, Ordering::Relaxed);
@@ -624,22 +723,14 @@ impl Tiled {
     /// The bytes of the tiles it has now.
     pub(crate) fn given_bytes(&self) -> u64 {
         let given = self.given.lock().unwrap_or_else(|e| e.into_inner());
-        given.runs.iter().map(|run| u64::from(run.2) * TILE).sum()
+        given.runs.iter().map(|run| u64::from(run.3) * TILE).sum()
     }
 }
 
 impl Drop for Tiled {
     fn drop(&mut self) {
         let given = self.given.get_mut().unwrap_or_else(|e| e.into_inner());
-        let mut bytes = 0;
-        let mut by_heap: std::collections::BTreeMap<usize, Vec<(u32, u32)>> = std::collections::BTreeMap::new();
-        for &(index, start, tiles) in &given.runs {
-            by_heap.entry(index).or_default().push((start, tiles));
-            bytes += u64::from(tiles) * TILE;
-        }
-        for (index, runs) in by_heap {
-            give_back(index, &runs);
-        }
+        let bytes = return_runs(&given.runs);
         STATS[0].fetch_sub(1, Ordering::Relaxed);
         STATS[1].fetch_sub(self.full, Ordering::Relaxed);
         STATS[2].fetch_sub(bytes, Ordering::Relaxed);
@@ -695,7 +786,7 @@ pub(crate) fn status() {
          {} MB of the card not allocated for levels the title does not hold ({} MB if every level had memory); \
          the pool's heaps {} MB ({} given back to the card so far); since the line before: {} calls of \
          UpdateTileMappings in {} microseconds; in all {} calls, {} microseconds; {} uploads left a held \
-         level without memory (no room on the card, or no heap), {} uploads were recorded again for one",
+         level without memory (no room on the card, or no heap), {} uploads were recorded again for one;          {} MB taken back from levels the title let go of (DEFEAT_LEVELS_FREE)",
         s[0],
         s[4],
         s[2] >> 20,
@@ -710,6 +801,7 @@ pub(crate) fn status() {
         s[7],
         s[9],
         s[10],
+        FREED.load(Ordering::Relaxed) >> 20,
     );
 }
 
@@ -1569,6 +1661,7 @@ void look() {
             held: AtomicU32::new(0),
             card: AtomicU32::new(0),
             claimed: AtomicU32::new(0),
+            card_targets: AtomicU32::new(0),
         };
         assert_eq!(tiled.claim(1 << 0), 1 << 0);
         let changed = tiled.card_wrote_on(host.queue(), &host.device, &tex, 1 << 0);

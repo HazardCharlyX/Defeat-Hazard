@@ -2402,15 +2402,20 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         return Some(s.clone());
     }
     let (memory, desc) = crate::resource::texture_memory(resource)?;
-    let Some(layout) = crate::resource::texture_layout(&desc).map(|t| t.planes[0].layout.clone())
-    else {
+    let xor = crate::resource::xor_uploads();
+    let layout = if xor {
+        crate::resource::upload_layout(&desc, memory as usize)
+    } else {
+        crate::resource::texture_layout(&desc).map(|t| t.planes[0].layout.clone())
+    };
+    let Some(layout) = layout else {
         once!(
             ?desc,
             "texture contents without a console layout not uploaded"
         );
         return None;
     };
-    if layout.desc.swizzle.xor() {
+    if !xor && layout.desc.swizzle.xor() {
         once!(?desc, "texture contents in an XOR mode not uploaded");
         return None;
     }
@@ -2446,7 +2451,13 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     // subresource can be detiled so, and the buffer they write. Only full
     // textures starting at mip 0 use the GPU path so `footprints` matches
     // `0..mips` per slice and the upload buffer begins at GPU offset 0.
-    let gpu = if first == 0 && level0 == 0 && crate::gpudetile::on() && crate::gpudetile::detiler().is_some() {
+    // The GPU detiler's tables have no XOR modes (`DEFEAT_LEVELS_XOR`).
+    let gpu = if first == 0
+        && level0 == 0
+        && !layout.desc.swizzle.xor()
+        && crate::gpudetile::on()
+        && crate::gpudetile::detiler().is_some()
+    {
         let raw = crate::gpudetile::raw_layout(&layout);
         let jobs = crate::gpudetile::jobs(&layout, &footprints, &rows, mips, &raw);
         let linear = jobs.as_ref().and_then(|_| linear_buffer(host, total));

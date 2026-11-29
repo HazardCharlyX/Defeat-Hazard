@@ -15,13 +15,15 @@ interruptor, apagados por defecto: una sola compilación sirve para todas las pa
 | 5 | `colacopia` | `DEFEAT_UPLOAD_QUEUE=4` | Ya en la v3 | Las subidas grandes (≥4 MB) van por la cola de copia de la tarjeta, en paralelo al dibujo. |
 | 6 | `readback` | `DEFEAT_READ_BACK_POOL=1` | VIctory-NVIDIA (portado) | Reutiliza los buffers de lectura de vuelta en vez de crear ~2 nuevos por frame. Ganancia pequeña pero barata. |
 | 7 | `texturas88` | `DEFEAT_TEXTURE_ROOM_PERCENT=88` | Ya en la v3 | En Series X la VRAM se desborda: dejar un 12 % libre puede evitar que Windows mueva memoria a la RAM. Puede costar algo de nitidez. |
+| 8 | `nivelesxor` | `DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1` | Copia de Ramonsin (portado) | Hoy "niveles bajo demanda" no se aplica a ninguna textura del juego porque casi todas están en modo XOR. Esto deja subir texturas XOR desde la CPU, y así ese modo por fin puede darles memoria nivel a nivel. Riesgo: texturas revueltas si el XOR de algún formato se calcula mal; y sin HELD_LEVELS (ese modo lo apaga) la VRAM subió +3 GB la otra vez. |
+| 9 | `nivelesliberar` | `DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1 DEFEAT_LEVELS_FREE=1` | Copia de Ramonsin (portado) | Lo mismo que `nivelesxor` y, además, cuando el juego suelta un nivel de una textura, su memoria vuelve al pool en vez de quedarse ocupada hasta que se borra la textura. Va directo a la VRAM llena del barco (vegetación blanca). Riesgo: un nivel negro si se suelta antes de tiempo. Se compara con `nivelesxor`, no solo con la base. |
 
 ## Descartados, y por qué
 
 | Experimento | Motivo |
 |---|---|
 | Fusión completa de la última VIctory-NVIDIA | Medida: 2 partidas, ~18 % más lenta (20,6-21,0 fps frente a 25,2). Por eso se prueba pieza a pieza (tabla de arriba). |
-| Niveles bajo demanda (`LEVELS_ON_DEMAND`) | Medida: no se aplica a ninguna textura de este juego y desactiva "niveles que se ven"; +3 GB de VRAM. |
+| Niveles bajo demanda (`LEVELS_ON_DEMAND`) solo | Medida: no se aplica a ninguna textura de este juego y desactiva "niveles que se ven"; +3 GB de VRAM. Vuelve en la lista (8 y 9) junto con la subida de texturas XOR, que es lo que le faltaba. |
 | Aliasing de render targets (`ALIAS_TARGETS`) | Medida: rompe el cristal (ruido de colores) y el suelo (manchas azules). Ahorra 350 MB; habría que arreglarlo antes de probarlo. |
 | Afinidad de hilos (`TITLE_AFFINITY`) | Medida: el juego no la usa nunca (0 llamadas en toda una partida). |
 | Barreras redundantes (`BARRIER_TRIM`) | Medida: solo el 0,2 % de las barreras eran redundantes. |
@@ -35,6 +37,7 @@ interruptor, apagados por defecto: una sola compilación sirve para todas las pa
 | `LAZY_NARROW` (−5,5 ms de planificación) | Prometedor, pero necesita portar su módulo de copias perezosas entero; se deja para después de esta tanda. |
 | `RANGE_LOCK`, `WINDOW_TAKE`, `KEEP_GUARD_LOCK` | Correcciones de bloqueos al cargar zonas (streaming); poco efecto esperado en fps y mucho código que portar. |
 | Formas nuevas del traductor (`WAVE_PAIR`, `WAVE_FOLDED`) | Van ligadas al traductor nuevo, que forma parte de la fusión más lenta. |
+| Resto de la copia de Ramonsin | Pipelines de cómputo deserializadas (0x218: dejan 342 shaders sin traducir y sin imagen), la descripción de PC en `create_graphics` (más dibujos perdidos), 0x1c8, 0x1e0, 0x220 y el tope de VRAM de Series S. |
 | Resto de los 271 interruptores nuevos | Diagnóstico, mandos, ratón, compatibilidad con otras tarjetas o Linux. |
 
 ## Resultados

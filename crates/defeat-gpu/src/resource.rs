@@ -1862,8 +1862,13 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             let bytes = footprint(&r.desc).map_or(0, |f| f.size);
             let start = r.data() as u64;
             // What the upload can read: a console layout, no XOR mode
-            // (`crate::texture` `staging`).
-            let readable = texture_layout(&r.desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor());
+            // (`crate::texture` `staging`), or one in an XOR mode at a
+            // block boundary with `DEFEAT_LEVELS_XOR=1` ([`xor_uploads`]).
+            let readable = if xor_uploads() {
+                upload_layout(&r.desc, start as usize).is_some()
+            } else {
+                texture_layout(&r.desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())
+            };
             let partly = readable
                 && bytes >= crate::tiles::floor()
                 && (!crate::texture::committed(r.data().cast_const(), bytes as usize)
@@ -4206,6 +4211,31 @@ pub(crate) fn texture_kind(this: This) -> Option<(u64, u32, u32)> {
     const TEXTURE_2D: u32 = 3;
     (r.desc.dimension == TEXTURE_2D && r.desc.sample_count <= 1)
         .then_some((r.desc.width, r.desc.height, r.desc.format))
+}
+
+/// Whether title textures in an XOR mode are uploaded from title memory
+/// like the others, when they start at a block boundary
+/// (`DEFEAT_LEVELS_XOR=1`; off by default; docs/experimentos.md): by the
+/// CPU, as the GPU detiler's tables have no XOR modes. Off, they are left
+/// to the paths that handled them before, and levels on demand
+/// (`crate::tiles`) never applies to them. (From a friend's copy
+/// (Ramonsin), ported as an experiment.)
+#[cfg(windows)]
+pub(crate) fn xor_uploads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DEFEAT_LEVELS_XOR").is_some_and(|v| v == "1"))
+}
+
+/// The console layout of `desc`'s first plane for an upload from title
+/// memory at `address`: XOR modes addressed with the console's pipes when
+/// `address` is block-aligned. `None` if the upload could not address it.
+#[cfg(windows)]
+pub(crate) fn upload_layout(desc: &ResourceDesc, address: usize) -> Option<defeat_formats::texture::Layout> {
+    let mut layout = texture_layout(desc)?.planes.into_iter().next()?.layout;
+    if address.is_multiple_of(layout.alignment as usize) {
+        layout.configure_xor(crate::console::current().pipes());
+    }
+    layout.addressable().then_some(layout)
 }
 
 /// Texture `this`'s console layout (one plane), where it lies in title
