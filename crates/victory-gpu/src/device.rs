@@ -396,7 +396,80 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
             "a pipeline creation method that is not implemented: the title goes without this pipeline"
         );
     }
+    #[cfg(windows)]
+    deserialized::dump(SLOT, calls, desc);
     E_NOTIMPL
+}
+
+/// The two methods above load pipelines the title made ahead of time
+/// (`DeserializeGraphicsPipelineStateX` at 0x1c8, `...ComputePipelineStateX`
+/// at 0x218). Their description, as the logs show it word by word: the root
+/// signature (one of ours), the packet (pointer, size), the metadata
+/// (pointer, size), then per stage the console's GPU code (pointer, size,
+/// 256-byte aligned) and its metadata (pointer, size): six stages for
+/// graphics (PS, VS, GS, ES, HS, LS), one for compute (CS). Before they are
+/// made, the first calls of each are written out (`VICTORY_PSO_DUMP`: how
+/// many per method, 24 unset, 0 none) under `%LOCALAPPDATA%\defeat\pso-dump`,
+/// to set their parts beside the shader containers the translator reads.
+#[cfg(windows)]
+mod deserialized {
+    use std::io::Write;
+
+    /// How many calls of each method are written out.
+    fn limit() -> u32 {
+        static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *N.get_or_init(|| std::env::var("VICTORY_PSO_DUMP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(24))
+    }
+
+    /// `len` bytes at `at`, if they can be read (read through the kernel).
+    fn bytes(at: u64, len: u64) -> Option<Vec<u8>> {
+        if at == 0 || len == 0 || len > 1 << 20 {
+            return None;
+        }
+        let mut out = vec![0u8; len as usize];
+        crate::host::read_into(at as *const u8, &mut out).then_some(out)
+    }
+
+    pub(super) fn dump(slot: usize, call: u32, desc: *const u8) {
+        if call > limit() || desc.is_null() {
+            return;
+        }
+        let graphics = slot == 0x1c8;
+        let words = if graphics { 5 + 6 * 4 } else { 5 + 4 };
+        let Some(raw) = bytes(desc as u64, words as u64 * 8) else {
+            return;
+        };
+        let w: Vec<u64> = raw.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+        let Some(base) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let dir = base.join("defeat").join("pso-dump").join(format!("{}-{call:03}", if graphics { "graphics" } else { "compute" }));
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let mut notes = format!("method {slot:#x} call {call}\ndescription words: {w:x?}\n");
+        let mut part = |name: &str, at: u64, len: u64| {
+            let got = bytes(at, len);
+            notes.push_str(&format!("{name}: at {at:#x} size {len:#x} {}\n", if got.is_some() { "written" } else if at == 0 { "none" } else { "not readable" }));
+            if let Some(data) = got {
+                let _ = std::fs::write(dir.join(format!("{name}.bin")), data);
+            }
+        };
+        part("packet", w[1], w[2]);
+        part("metadata", w[3], w[4]);
+        let stages: &[&str] = if graphics { &["ps", "vs", "gs", "es", "hs", "ls"] } else { &["cs"] };
+        for (i, stage) in stages.iter().enumerate() {
+            let s = 5 + i * 4;
+            part(&format!("{stage}-code"), w[s], w[s + 1]);
+            part(&format!("{stage}-metadata"), w[s + 2], w[s + 3]);
+        }
+        if let Ok(mut f) = std::fs::File::create(dir.join("parts.txt")) {
+            let _ = f.write_all(notes.as_bytes());
+        }
+        if call == 1 {
+            tracing::info!(dir = %dir.parent().map(|p| p.display().to_string()).unwrap_or_default(), "ahead-of-time pipelines the title loads: their parts written out (VICTORY_PSO_DUMP=0: none)");
+        }
+    }
 }
 
 /// The host device's state: the console's device is removed when the host's is
