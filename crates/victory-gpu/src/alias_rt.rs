@@ -42,11 +42,15 @@ const ST_PHYSICAL: usize = 2;
 const ST_OVERFLOW: usize = 3;
 const ST_FALLBACK: usize = 4;
 
-/// Whether physical-page transient RT aliasing is enabled (on by default;
-/// `VICTORY_ALIAS_TARGETS=0` disables).
+/// Whether physical-page transient RT aliasing is enabled (Defeatv2-Hazard:
+/// off by default, `VICTORY_ALIAS_TARGETS=1` turns it on). On an RTX 3080 with
+/// renderer ports 1 and 5 the jail's glass (the title's refraction reads a
+/// copy of the scene) showed coloured noise and the floor blue patches with it
+/// on (300 targets aliased, 353 MB saved, 12 fallbacks); with it off both were
+/// right (2026-11-29).
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ALIAS_TARGETS").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ALIAS_TARGETS").is_some_and(|v| v == "1"))
 }
 
 /// Physical local VRAM bytes currently held by aliased RT heap chunks.
