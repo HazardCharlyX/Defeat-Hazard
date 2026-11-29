@@ -661,6 +661,53 @@ fn bury(finished: u64) {
     drop(done);
 }
 
+/// [`bury`] for the thread that lands flights (`Host::relay_land`), with
+/// `DEFEAT_BURY_ASIDE=1` (off by default; docs/experimentos.md): what is
+/// done with is taken out of [`RETIRED`] as [`bury`] takes it (oldest
+/// first, [`bury_lag`] behind) and dropped on a thread of its own
+/// (`defeat-bury`), not in the landing. Dropping later is always allowed:
+/// these objects only wait for the card. (From Peppacodes/playablegames-
+/// peppa, after fxceless #1224 and Steenax6/VIctory-NVID: there releasing
+/// them was 2 ms a frame of the landing thread.)
+fn bury_aside(finished: u64) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    static TO: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Vec<(u64, Retired)>>>>> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("DEFEAT_BURY_ASIDE").is_some_and(|v| v == "1")) {
+        bury(finished);
+        return;
+    }
+    let finished = finished.saturating_sub(bury_lag());
+    let done: Vec<(u64, Retired)> = {
+        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
+        if n == 0 {
+            return;
+        }
+        retired.drain(..n).collect()
+    };
+    let to = TO.get_or_init(|| {
+        let (to, from) = std::sync::mpsc::channel::<Vec<(u64, Retired)>>();
+        std::thread::Builder::new()
+            .name("defeat-bury".into())
+            .spawn(move || {
+                for done in from {
+                    drop(done);
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(to))
+    });
+    match to {
+        // (No thread to take them: dropped here.)
+        Some(to) => {
+            if let Err(e) = to.lock().unwrap_or_else(|e| e.into_inner()).send(done) {
+                drop(e.0);
+            }
+        }
+        None => drop(done),
+    }
+}
+
 /// Objects [`retire`] dropped at once (no submission was running) and
 /// kept until a running submission finished, since the start.
 static RETIREMENTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
@@ -4090,6 +4137,44 @@ pub(crate) fn settle_for_fence() {
     settle_now(WHY_FENCE);
 }
 
+/// [`land`] at the end of a submission, on a thread of its own with
+/// `DEFEAT_LAND_ASIDE=1` (off by default; docs/experimentos.md): resetting
+/// the lists of landed flights is the host's and the driver's work on
+/// their allocators, and nothing the submission that follows waits for: it
+/// takes a list from the idle ones, or makes one. [`land`] is already
+/// called from the thread that settles flights as well, so it may run
+/// beside the submitting thread. (From Peppacodes/playablegames-peppa,
+/// after fxceless/victory-fork pull request 1146: a tenth of the
+/// submitting thread's time on a six-thread processor there.)
+fn land_after_submission() {
+    static WANTED: OnceLock<bool> = OnceLock::new();
+    static ASIDE: OnceLock<Option<Mutex<std::sync::mpsc::Sender<()>>>> = OnceLock::new();
+    if *WANTED.get_or_init(|| std::env::var_os("DEFEAT_LAND_ASIDE").is_some_and(|v| v == "1")) {
+        let aside = ASIDE.get_or_init(|| {
+            let (send, asked) = std::sync::mpsc::channel::<()>();
+            std::thread::Builder::new()
+                .name("defeat-land-aside".to_owned())
+                .spawn(move || {
+                    while asked.recv().is_ok() {
+                        // One landing for all the asks so far.
+                        while asked.try_recv().is_ok() {}
+                        let _landing = crate::timeline::span("landed lists reset and given back");
+                        land();
+                    }
+                })
+                .ok()
+                .map(|_| Mutex::new(send))
+        });
+        if let Some(send) = aside
+            && send.lock().unwrap_or_else(|e| e.into_inner()).send(()).is_ok()
+        {
+            return;
+        }
+    }
+    let _landing = crate::timeline::span("landed lists reset and given back");
+    land();
+}
+
 /// Resets the host lists of settled flights and keeps them for reuse, as
 /// a queue does for the lists it ran (`crate::list::recycle`).
 fn land() {
@@ -5847,7 +5932,7 @@ impl Host {
         }
         if last > 0 {
             FINISHED.store(last, Ordering::Release);
-            bury(last);
+            bury_aside(last);
         }
         stage.next("landing: the rest");
         self.log_messages();
@@ -6131,8 +6216,7 @@ impl Host {
             LINE_MOVED.notify_one();
         }
         drop(submitted);
-        let _landing = crate::timeline::span("landed lists reset and given back");
-        land();
+        land_after_submission();
         AFTER_SEND.fetch_add(after.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 

@@ -82,6 +82,26 @@ pub(super) trait Work: Send {
     {
         Err(next)
     }
+    /// Whether what is taken along may come from every queue, not only the
+    /// first entry's, and a folded entry may be waited for a while
+    /// ([`Lane::gather`]; `DEFEAT_MERGE_SUBMISSIONS=1`).
+    fn merges() -> bool {
+        false
+    }
+    /// With [`Work::merges`]: how long, from the start of a gathering, a
+    /// folded entry may be waited for.
+    fn window() -> Duration {
+        Duration::ZERO
+    }
+    /// Waits until a folded one is free to go, or until `until`: whether it is.
+    fn hold(_: &Self::Ask, _until: Instant) -> bool {
+        false
+    }
+    /// With [`Work::merges`]: whether entries of queue `b` may go in one
+    /// host submission with those of queue `a`.
+    fn kin(_a: usize, _b: usize) -> bool {
+        true
+    }
     /// Does it. `forced`: its wait was not met.
     fn go(self, forced: bool);
     /// A mark taken when an entry that runs is put in the line (by the thread
@@ -124,6 +144,10 @@ struct State<W> {
     /// The queue whose entry is being done now (it is no longer in `items`;
     /// what that queue is given stays behind it all the same).
     running: Option<usize>,
+    /// With [`Work::merges`]: the other queues whose entries are being taken
+    /// along with the one being done; what they are given stays behind it
+    /// too.
+    along: Vec<usize>,
     /// Times a look at the line was asked for, and the last of them that a
     /// whole look has followed.
     asked: u64,
@@ -166,6 +190,7 @@ impl<W: Work> Lane<W> {
                 items: VecDeque::new(),
                 next: 0,
                 running: None,
+                along: Vec::new(),
                 asked: 0,
                 served: 0,
                 presents: 0,
@@ -207,7 +232,11 @@ impl<W: Work> Lane<W> {
     /// in between.
     pub(super) fn push_behind(&self, queue: usize, always: bool, what: W, now: impl FnOnce()) {
         let mut state = self.lock();
-        if always || state.running == Some(queue) || state.items.iter().any(|e| e.queue == queue) {
+        if always
+            || state.running == Some(queue)
+            || state.along.contains(&queue)
+            || state.items.iter().any(|e| e.queue == queue)
+        {
             Self::put(&mut state, queue, what, 0);
         } else {
             now();
@@ -383,9 +412,14 @@ impl<W: Work> Lane<W> {
             self.moved.notify_all();
             return true;
         }
+        // With `DEFEAT_MERGE_SUBMISSIONS=1`: what can go with it from every
+        // queue ([`Lane::gather`]).
+        if runs > 0 && !forced && W::merges() {
+            runs += self.gather(&mut entry, limit, &mut mark);
+        }
         // What follows it in its queue, if that can go with it. (Nobody else
         // takes anything out, and what comes in goes to the end.)
-        while runs > 0 && !forced {
+        while runs > 0 && !forced && !W::merges() {
             let next = {
                 let mut state = self.lock();
                 let at = state.items.iter().position(|e| e.queue == entry.queue && e.number < limit);
@@ -423,18 +457,180 @@ impl<W: Work> Lane<W> {
             }
         }
         if runs > 0 {
-            let floor = self.lock().floor(entry.queue);
+            let floor = {
+                let state = self.lock();
+                state.along.iter().fold(state.floor(entry.queue), |f, &q| f.max(state.floor(q)))
+            };
             entry.what.marked(mark.max(floor));
         }
         entry.what.go(forced);
         {
             let mut state = self.lock();
             state.running = None;
+            state.along.clear();
             state.presents -= usize::from(shows);
             state.runs -= runs;
         }
         self.moved.notify_all();
         true
+    }
+
+    /// [`Work::merges`]: takes along with `entry` (being done, of queue
+    /// `entry.queue`) what can go with it from every queue, in the line's
+    /// order and never more than each queue's first entry, so the title's
+    /// order within a queue stays. An entry that cannot go holds what its
+    /// queue has behind it; of the other queues nothing behind a present is
+    /// taken (the entry's own queue goes on past other queues' presents, as
+    /// without the switch). A wait passed over is looked at again once
+    /// something more was taken: a signal or a bottom-of-pipe write taken
+    /// along may meet it. A folded entry not translated yet is waited for
+    /// once, at most [`Work::window`] from the start, when nothing else can
+    /// be taken. `mark` takes the highest heap mark of what is taken
+    /// (`crate::heap_marks`), and waits taken raise their queue's floor, as
+    /// for what follows in the entry's own queue. The submissions taken.
+    /// (From Peppacodes/playablegames-peppa, after LooperSalty/AnyXboxX pull
+    /// request 337 by Skyfrye: 28 host submissions a frame became about
+    /// 10.5, preparing from 48-52 to 40-46 ms a frame.)
+    fn gather(&self, entry: &mut Entry<W>, limit: u64, mark: &mut u64) -> usize {
+        let began = Instant::now();
+        let until = began + W::window();
+        let mut held = W::window().is_zero();
+        let mut runs = 0;
+        // Queues that give nothing more in this gathering, and those whose
+        // first entry is a wait not met yet (looked at again after a take).
+        let mut hard: Vec<usize> = Vec::new();
+        let mut soft: Vec<usize> = Vec::new();
+        // Runs refused: past a few, the rest of the line is not tried.
+        let mut refused = 0;
+        let mut stop = MERGE_EMPTY;
+        'look: loop {
+            let mut waiting: Option<W::Ask> = None;
+            let mut passed: Vec<usize> = hard.iter().chain(&soft).copied().collect();
+            let mut across = true;
+            let mut at = 0;
+            loop {
+                // The next entry that may be taken, at `at`, found under one
+                // hold of the lock.
+                let next = {
+                    let mut state = self.lock();
+                    loop {
+                        let Some(e) = state.items.get(at) else {
+                            break None;
+                        };
+                        if e.number >= limit {
+                            break None;
+                        }
+                        let queue = e.queue;
+                        let ours = queue == entry.queue;
+                        if passed.contains(&queue) || (!across && !ours) || (!ours && !W::kin(entry.queue, queue)) {
+                            passed.push(queue);
+                            at += 1;
+                            continue;
+                        }
+                        if e.what.shows() && !ours {
+                            // What is behind it goes to the card after it.
+                            across = false;
+                            passed.push(queue);
+                            stop = MERGE_PRESENT;
+                            at += 1;
+                            continue;
+                        }
+                        if e.what.folded() {
+                            let ask = e.what.ask();
+                            if ask.as_ref().is_none_or(|ask| W::met(ask)) {
+                                // Its parts take its place.
+                                let Some(folded) = state.items.remove(at) else {
+                                    break None;
+                                };
+                                Self::unfold(&mut state, at, folded);
+                                continue;
+                            }
+                            if waiting.is_none() {
+                                waiting = ask;
+                            }
+                            passed.push(queue);
+                            stop = MERGE_FOLDED;
+                            at += 1;
+                            continue;
+                        }
+                        if !ours && !state.along.contains(&queue) {
+                            state.along.push(queue);
+                        }
+                        break state.items.remove(at);
+                    }
+                };
+                let Some(next) = next else {
+                    break;
+                };
+                let ours = next.queue == entry.queue;
+                let Entry { number, queue, what, mark: theirs } = next;
+                let asks = what.ask().is_some();
+                let waits = asks && what.raises();
+                let kind = if what.shows() {
+                    MERGE_PRESENT
+                } else if what.runs() {
+                    MERGE_REFUSED
+                } else {
+                    MERGE_WAIT
+                };
+                match entry.what.take_along(what) {
+                    Ok(run) => {
+                        runs += usize::from(run);
+                        *mark = (*mark).max(theirs);
+                        if waits {
+                            let later = W::mark_later();
+                            self.lock().raise(queue, later);
+                        }
+                        if !ours {
+                            MERGE_STATS[MERGE_ACROSS].fetch_add(1, Relaxed);
+                        }
+                        if asks && !ours {
+                            MERGE_STATS[MERGE_WAITS_ACROSS].fetch_add(1, Relaxed);
+                        }
+                        if !soft.is_empty() {
+                            // A wait passed over may be met now.
+                            soft.clear();
+                            continue 'look;
+                        }
+                        // (The next entry is at `at` now.)
+                    }
+                    Err(what) => {
+                        self.lock().items.insert(at, Entry { number, queue, what, mark: theirs });
+                        if asks {
+                            soft.push(queue);
+                        } else {
+                            hard.push(queue);
+                        }
+                        passed.push(queue);
+                        stop = kind;
+                        at += 1;
+                        if kind == MERGE_REFUSED {
+                            refused += 1;
+                            if refused >= 3 {
+                                break 'look;
+                            }
+                        }
+                    }
+                }
+            }
+            // Nothing more can be taken now: once, a part not translated yet
+            // is waited for a while.
+            match waiting {
+                Some(ask) if !held && Instant::now() < until => {
+                    held = true;
+                    let waited = Instant::now();
+                    let free = W::hold(&ask, until);
+                    MERGE_STATS[MERGE_HELD_US].fetch_add(waited.elapsed().as_micros() as u64, Relaxed);
+                    MERGE_STATS[if free { MERGE_HELD_MET } else { MERGE_HELD_OUT }].fetch_add(1, Relaxed);
+                    if !free {
+                        break 'look;
+                    }
+                }
+                _ => break 'look,
+            }
+        }
+        MERGE_STATS[stop].fetch_add(1, Relaxed);
+        runs
     }
 }
 
@@ -536,6 +732,27 @@ impl Work for Job {
 
     fn marked(&mut self, mark: u64) {
         crate::heap_marks::set_mark(mark);
+    }
+
+    fn merges() -> bool {
+        merge_on()
+    }
+
+    fn window() -> Duration {
+        merge_window()
+    }
+
+    fn hold(ask: &Ask, until: Instant) -> bool {
+        match ask {
+            Ask::Lists(recordings) => recordings.iter().all(|r| r.wait_until(until)),
+            _ => false,
+        }
+    }
+
+    fn kin(a: usize, b: usize) -> bool {
+        // (With a host queue for the title's compute queues, a submission
+        // goes to its first entry's: only queues of one kind go together.)
+        !crate::host::two_queues::on() || super::kind_of(a) == super::kind_of(b)
     }
 
     fn met(ask: &Ask) -> bool {
@@ -941,6 +1158,43 @@ pub(super) fn present(
     STATS[AT_PRESENT].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
 }
 
+/// With `DEFEAT_MERGE_SUBMISSIONS=1`, per gathering ([`Lane::gather`]):
+/// what ended it (nothing more, a present of another queue, a part not
+/// translated, a submission refused, a wait); entries taken from other
+/// queues than the first's, waits among them; waits for parts not
+/// translated: microseconds, met, timed out.
+static MERGE_STATS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+const MERGE_EMPTY: usize = 0;
+const MERGE_PRESENT: usize = 1;
+const MERGE_FOLDED: usize = 2;
+const MERGE_REFUSED: usize = 3;
+const MERGE_WAIT: usize = 4;
+const MERGE_ACROSS: usize = 5;
+const MERGE_WAITS_ACROSS: usize = 6;
+const MERGE_HELD_US: usize = 7;
+const MERGE_HELD_MET: usize = 8;
+const MERGE_HELD_OUT: usize = 9;
+
+/// Whether the line's thread takes along, with a submission, what can go
+/// with it from every queue and not only its own, and waits a moment for a
+/// part not translated yet (`DEFEAT_MERGE_SUBMISSIONS=1`; off by default;
+/// docs/experimentos.md; needs `DEFEAT_JOIN_PARTS` of 2 or more, which
+/// bounds a gathering as it does without it). Everything taken was given by
+/// the title already and stands at nothing that is not met; the signals
+/// taken along are set once the whole host submission has run: later than
+/// before, never earlier.
+fn merge_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DEFEAT_MERGE_SUBMISSIONS").is_some_and(|v| v == "1"))
+}
+
+/// The longest a gathering waits for a part not translated yet
+/// (`DEFEAT_MERGE_SUBMISSIONS_US`, 200 microseconds; 0: never).
+fn merge_window() -> Duration {
+    static US: OnceLock<u64> = OnceLock::new();
+    Duration::from_micros(*US.get_or_init(|| number("DEFEAT_MERGE_SUBMISSIONS_US").map_or(200, |us| us as u64)))
+}
+
 /// For the frame-rate line.
 pub(super) fn line(frames: f64) {
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64).collect();
@@ -964,6 +1218,25 @@ pub(super) fn line(frames: f64) {
         s[FORCED] / frames,
         s[JOINED] / frames
     );
+    if merge_on() {
+        let m: Vec<f64> = MERGE_STATS.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
+        tracing::info!(
+            "gatherings across queues per frame (DEFEAT_MERGE_SUBMISSIONS): ended at nothing more {:.1}, a present of \
+             another queue {:.1}, a part not translated {:.1}, a part not joinable or too many {:.1}, a wait not met \
+             {:.1}; {:.1} entries taken from other queues ({:.1} of them waits); waited {:.2} ms for parts not \
+             translated, {:.1} times in time and {:.1} not",
+            m[MERGE_EMPTY],
+            m[MERGE_PRESENT],
+            m[MERGE_FOLDED],
+            m[MERGE_REFUSED],
+            m[MERGE_WAIT],
+            m[MERGE_ACROSS],
+            m[MERGE_WAITS_ACROSS],
+            m[MERGE_HELD_US] / 1000.0,
+            m[MERGE_HELD_MET],
+            m[MERGE_HELD_OUT],
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1020,6 +1293,9 @@ mod tests {
                 other => Err(other),
             }
         }
+        fn merges() -> bool {
+            MERGES_HERE.get()
+        }
         fn go(self, forced: bool) {
             match self {
                 T::Wait(..) => {
@@ -1065,6 +1341,8 @@ mod tests {
 
     thread_local! {
         static FORCED_HERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// This test's line gathers across queues (`Work::merges`).
+        static MERGES_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// What [`Work::mark_now`] and [`Work::mark_later`] give in a test.
         static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         static LATER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -1114,6 +1392,42 @@ mod tests {
         look(&lane);
         assert!(MARKS.take().is_empty());
         assert_eq!(*log.lock().unwrap(), ["a", "b", "c", "d", "x+y", "present"]);
+    }
+
+    /// Gathering across queues (`DEFEAT_MERGE_SUBMISSIONS`): a wait of
+    /// another queue met by a signal taken along goes with it, and what that
+    /// queue has behind it; the queues keep their order; nothing of another
+    /// queue past a present.
+    #[test]
+    fn a_gathering_takes_other_queues_behind_a_signal_it_carries() {
+        MERGES_HERE.set(true);
+        let lane = Lane::new();
+        let log: Log = Default::default();
+        let f = fence();
+        let part = |name| T::Group(vec![name], log.clone(), Vec::new());
+        lane.push(2, [T::Wait(f, 1), part("x")]);
+        lane.push(1, [part("a"), T::Signal(f, 1, log.clone()), part("b")]);
+        look(&lane);
+        assert_eq!(*log.lock().unwrap(), ["a+x+b"]);
+        assert_eq!(value(f), 1);
+        // A present of another queue: what is behind it waits for it.
+        lane.push(1, [part("c")]);
+        lane.push(3, [T::Present("present", log.clone())]);
+        lane.push(4, [part("y")]);
+        look(&lane);
+        assert_eq!(*log.lock().unwrap(), ["a+x+b", "c", "present", "y"]);
+        let state = lane.lock();
+        assert_eq!((state.presents, state.runs, state.items.len(), state.along.len()), (0, 0, 0, 0));
+        drop(state);
+        MERGES_HERE.set(false);
+        // Without it, the other queue goes on its own.
+        let log2: Log = Default::default();
+        let g = fence();
+        let part = |name| T::Group(vec![name], log2.clone(), Vec::new());
+        lane.push(2, [T::Wait(g, 1), part("x")]);
+        lane.push(1, [part("a"), T::Signal(g, 1, log2.clone()), part("b")]);
+        look(&lane);
+        assert_eq!(*log2.lock().unwrap(), ["a+b", "x"]);
     }
 
     fn fence() -> usize {

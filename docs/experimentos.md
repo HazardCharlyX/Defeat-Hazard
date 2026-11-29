@@ -17,6 +17,39 @@ interruptor, apagados por defecto: una sola compilación sirve para todas las pa
 | 7 | `texturas88` | `DEFEAT_TEXTURE_ROOM_PERCENT=88` | Ya en la v3 | En Series X la VRAM se desborda: dejar un 12 % libre puede evitar que Windows mueva memoria a la RAM. Puede costar algo de nitidez. |
 | 8 | `nivelesxor` | `DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1` | Copia de Ramonsin (portado) | Hoy "niveles bajo demanda" no se aplica a ninguna textura del juego porque casi todas están en modo XOR. Esto deja subir texturas XOR desde la CPU, y así ese modo por fin puede darles memoria nivel a nivel. Riesgo: texturas revueltas si el XOR de algún formato se calcula mal; y sin HELD_LEVELS (ese modo lo apaga) la VRAM subió +3 GB la otra vez. |
 | 9 | `nivelesliberar` | `DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1 DEFEAT_LEVELS_FREE=1` | Copia de Ramonsin (portado) | Lo mismo que `nivelesxor` y, además, cuando el juego suelta un nivel de una textura, su memoria vuelve al pool en vez de quedarse ocupada hasta que se borra la textura. Va directo a la VRAM llena del barco (vegetación blanca). Riesgo: un nivel negro si se suelta antes de tiempo. Se compara con `nivelesxor`, no solo con la base. |
+| 10 | `bury` | `DEFEAT_BURY_ASIDE=1` | Peppacodes (portado) | Los objetos que ya no usa la tarjeta se liberan en un hilo aparte, no en el hilo que recoge los resultados. Allí ahorraba 2 ms por frame de ese hilo. |
+| 11 | `landaside` | `DEFEAT_LAND_ASIDE=1` | Peppacodes (portado) | El reinicio de las listas de comandos ya usadas pasa a un hilo aparte, fuera del hilo que envía. Allí era una décima parte del tiempo del hilo de envío en una CPU de 6 hilos. |
+| 12 | `merge` | `DEFEAT_MERGE_SUBMISSIONS=1` | Peppacodes (portado) | Junta en un solo envío a la tarjeta lo que mandan varias colas del juego. En AnyXboxX: de 28 a ~10,5 envíos por frame y preparar de 48-52 a 40-46 ms. Respeta nuestras marcas de heap. |
+| — | `portguard` | `DEFEAT_PORT_GUARD=1` | Peppacodes (sin portar) | −3/4 ms medidos allí, pero cambia el candado central de la vigilancia de memoria en todo `watch.rs`, que difiere mucho del nuestro. Se porta solo si las tandas de CPU dan resultado. |
+
+## Predicción y tandas (con 4 bases y 3 partidas de residencia)
+
+Lo que dicen las bases: la CPU tarda ~22 ms en preparar cada frame en todas las partidas (de eso ~7 ms son copias de memoria del juego y solo ~0,5 ms texturas); la tarjeta va de 8 a 26 ms según cómo esté la VRAM, siempre ~0,7 GB por encima del presupuesto. Subir prioridades de memoria empeora (residencia).
+
+| Experimento | Predicción | Por qué |
+|---|---|---|
+| `drivercache` | Mejora poco o algo | Con `-Preload` el driver tiene menos que recompilar, pero sus hilos compiten con los nuestros en los núcleos rápidos. Sin riesgo visual. |
+| `envio` | Mejora poco | Manda antes lo que no espera resultados; ayuda cuando la tarjeta se queda parada esperando, que en las partidas buenas es poco. Sin riesgo visual. |
+| `readback` | Neutro o mejora muy poco | Ahorra crear ~2 buffers por frame. Sin riesgo. |
+| `bury` | Neutro o mejora poco | Quita trabajo de un hilo que no siempre es el que limita. Sin riesgo. |
+| `landaside` | Mejora poco | Quita trabajo del hilo de envío, que sí está en el camino de cada frame. Sin riesgo. |
+| `merge` | Mejora (la mayor apuesta de CPU) | Menos envíos a la tarjeta, menos coste fijo por envío. Riesgo: cambia el orden de envío entre colas (se respeta lo que el juego pide); si algo parpadea o se cuelga, es este. |
+| `texturas88` | Mejora la tarjeta, texturas algo menos nítidas | Deja más margen de VRAM: va justo a lo que hace bailar la tarjeta. |
+| `detile` | Neutro o peor | Las texturas solo cuestan ~0,5 ms de CPU por frame; pasarlas a la tarjeta gasta VRAM y tiempo de tarjeta. Baja prioridad. |
+| `colacopia` | Neutro | Las subidas grandes (≥4 MB) son pocas por frame. Baja prioridad. |
+| `nivelesxor` | Peor | La otra vez el modo de niveles bajo demanda subió la VRAM +3 GB al apagar "niveles que se ven". Riesgo de texturas revueltas. Al final. |
+| `nivelesliberar` | Peor o neutro | Puede recuperar parte de lo anterior, pero parte de la misma base. Al final. |
+
+Tandas (cada una 3 partidas; se compara la mediana con la base, 21,3 fps; si una tanda empeora, se parte en dos):
+
+| Tanda | `-More` | Qué se busca |
+|---|---|---|
+| A `cpu` | `"DEFEAT_D3D12_BACKGROUND=0 DEFEAT_SEND_FREE_FIRST=1 DEFEAT_READ_BACK_POOL=1 DEFEAT_BURY_ASIDE=1 DEFEAT_LAND_ASIDE=1"` | Lo de CPU sin riesgo visual, todo junto |
+| B `cpu+merge` | A + `" DEFEAT_MERGE_SUBMISSIONS=1"` | Si `merge` suma sobre A (se compara con A) |
+| C `vram` | lo mejor de A/B + `" DEFEAT_TEXTURE_ROOM_PERCENT=88"` | Si dejar margen de VRAM estabiliza la tarjeta |
+| D `niveles` | lo mejor + `" DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1 DEFEAT_LEVELS_FREE=1"` | Solo si C deja la VRAM aún por encima del presupuesto |
+
+`detile` y `colacopia` quedan para el final, sueltos, si sobra tiempo.
 
 ## Descartados, y por qué
 
@@ -47,5 +80,9 @@ interruptor, apagados por defecto: una sola compilación sirve para todas las pa
 | run_1_base | 17,0 | 17,0 / 16,3 | 61 ms | 70 ms | VRAM llena al minuto (9,6 GB usados de 8,9 GB de presupuesto); tarjeta hasta 50 ms por frame; 12 % de draws perdidos |
 | run_2_base | 23,0 | 20,9 / 24,4 | 42 ms | 54 ms | Tras reiniciar el PC. Misma VRAM llena (9,6 GB de 9,0) pero tarjeta a 10,5 ms de media (22,4 en la run 1) |
 | run_3_base | 21,8 | 19,2 / 23,1 | 46 ms | 55 ms | Sin reiniciar. VRAM 9,8 GB de 8,9; tarjeta a 12,9 ms de media |
-| **base (mediana)** | **21,8** | | **46 ms** | **55 ms** | La run 1 se sale (tarjeta al doble sin causa clara en el log); se compara por medianas |
+| run_4_base | 20,7 | 19,7 / 20,4 | 47 ms | 59 ms | Sin compartir pantalla en Discord. VRAM 9,7 GB de 9,1; tarjeta 14,4 ms, CPU 22,0 ms |
+| **base (mediana de 4)** | **21,3** | | **47 ms** | **57 ms** | La run 1 se sale (tarjeta al doble sin causa clara en el log); se compara por medianas |
 | run_1_residencia | 18,2 | 17,9 / 17,1 | 56 ms | 64 ms | 29.000 asignaciones con prioridad máxima, 0 rechazadas. VRAM igual (9,8 GB de 8,9). CPU 24,3 ms y tarjeta 18,4 ms, ambas peor que la base |
+| run_2_residencia | 23,6 | 21,7 / 24,6 | 41 ms | 53 ms | Tras reiniciar. 33.000 asignaciones, 0 rechazadas. CPU 21,3 ms, tarjeta 8,3 ms |
+| run_3_residencia | 16,5 | 17,1 / 15,7 | 60 ms | 72 ms | Seguida de la 2, sin reiniciar. CPU 21,4 ms, tarjeta 26,2 ms |
+| **residencia (mediana)** | **18,2** | | **56 ms** | **64 ms** | **Descartado**: 2 de 3 partidas muy por debajo de la base (21,8) |
