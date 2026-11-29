@@ -51,6 +51,12 @@ Tandas (cada una 3 partidas; se compara la mediana con la base, 21,3 fps; si una
 
 `detile` y `colacopia` quedan para el final, sueltos, si sobra tiempo.
 
+## Adoptado
+
+**Tanda B** (`merge`, `drivercache`, `envio`, `readback`, `bury`, `landaside`) va por defecto en el lanzador desde el 29-11-2026: 26,7 fps frente a 21,3 de la base, frame típico 37 ms frente a 47. Para volver a la base: `-More "DEFEAT_MERGE_SUBMISSIONS=0 DEFEAT_D3D12_BACKGROUND=1 DEFEAT_SEND_FREE_FIRST=0 DEFEAT_READ_BACK_POOL=0 DEFEAT_BURY_ASIDE=0 DEFEAT_LAND_ASIDE=0"`.
+
+**Tanda C** (`texturas88`) descartada tal cual: las texturas ocupan menos pero el hueco se queda en bloques de 64 MB del pool a medio usar, y la VRAM no baja. Pendiente: arreglar el pool (bloques más pequeños o compactar).
+
 ## Descartados, y por qué
 
 | Experimento | Motivo |
@@ -86,3 +92,6 @@ Tandas (cada una 3 partidas; se compara la mediana con la base, 21,3 fps; si una
 | run_2_residencia | 23,6 | 21,7 / 24,6 | 41 ms | 53 ms | Tras reiniciar. 33.000 asignaciones, 0 rechazadas. CPU 21,3 ms, tarjeta 8,3 ms |
 | run_3_residencia | 16,5 | 17,1 / 15,7 | 60 ms | 72 ms | Seguida de la 2, sin reiniciar. CPU 21,4 ms, tarjeta 26,2 ms |
 | **residencia (mediana)** | **18,2** | | **56 ms** | **64 ms** | **Descartado**: 2 de 3 partidas muy por debajo de la base (21,8) |
+| run_1_cpu (tanda A) | 21,4 | 22,2 / 21,1 | 49 ms | 55 ms | Los 5 interruptores activos (envio cortó 4 envíos por frame). CPU 20,3 ms (base ~22), tarjeta 11,4 ms; hilo de envío igual (32,4 ms) |
+| run_1_merge (tanda B) | **26,7** | 21,3 / 30,7 | **37 ms** | **46 ms** | A + merge. Hilo de envío 27,2 ms (32,4 en A y base); 38 entradas de otras colas juntadas por frame; CPU 19,6 ms, tarjeta 7,5 ms |
+| run_1_vram (tanda C) | 24,8 | 21,2 / 27,9 | 40 ms | 48 ms | B + texturas88, justo después de la B. Las texturas bajan de 4,7 a 2,8 GB, pero quedan 2,0 GB vacíos dentro de bloques del pool de 64 MB a medio usar: la VRAM ocupada no baja (9,8 GB) y las texturas cargan menos |

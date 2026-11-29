@@ -156,6 +156,12 @@ $settings = @{
     # Submission and copy machinery
     DEFEAT_THIN = '1'; DEFEAT_JOIN_PARTS = '8'; DEFEAT_RELAY = '2'; DEFEAT_RELAY_COPY = '1'; DEFEAT_WIDE_BACK = '1'
     DEFEAT_CARD_REHASH_RUNS = '1'; DEFEAT_JOIN_COPIES = '1'; DEFEAT_CARD_STEPS = '2'
+    # Tanda B of docs/experimentos.md (2026-11-29, Series X 2K: 21.3 -> 26.7 fps, typical frame 47 -> 37 ms):
+    # one host submission for what several title queues send (from Peppacodes), the driver's background
+    # shader work off, submissions that wait for nothing sent first, read-back buffers kept, and objects
+    # and lists freed on threads of their own
+    DEFEAT_MERGE_SUBMISSIONS = '1'; DEFEAT_D3D12_BACKGROUND = '0'; DEFEAT_SEND_FREE_FIRST = '1'
+    DEFEAT_READ_BACK_POOL = '1'; DEFEAT_BURY_ASIDE = '1'; DEFEAT_LAND_ASIDE = '1'
     # (Not DEFEAT_CARD_AWAKE, as Defeat-Hazard's play: slower in the game, 17.4 fps against 19.0 on an RTX 4070
     # Ti SUPER, and it held a menu back.)
     DEFEAT_CARD_BUFFERS_MIN_KB = '64'; DEFEAT_INDIRECT_WINDOW = '1'; DEFEAT_INDIRECT_BATCH = '2'
