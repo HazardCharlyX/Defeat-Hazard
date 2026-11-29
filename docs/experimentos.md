@@ -48,3 +48,4 @@ interruptor, apagados por defecto: una sola compilación sirve para todas las pa
 | run_2_base | 23,0 | 20,9 / 24,4 | 42 ms | 54 ms | Tras reiniciar el PC. Misma VRAM llena (9,6 GB de 9,0) pero tarjeta a 10,5 ms de media (22,4 en la run 1) |
 | run_3_base | 21,8 | 19,2 / 23,1 | 46 ms | 55 ms | Sin reiniciar. VRAM 9,8 GB de 8,9; tarjeta a 12,9 ms de media |
 | **base (mediana)** | **21,8** | | **46 ms** | **55 ms** | La run 1 se sale (tarjeta al doble sin causa clara en el log); se compara por medianas |
+| run_1_residencia | 18,2 | 17,9 / 17,1 | 56 ms | 64 ms | 29.000 asignaciones con prioridad máxima, 0 rechazadas. VRAM igual (9,8 GB de 8,9). CPU 24,3 ms y tarjeta 18,4 ms, ambas peor que la base |
