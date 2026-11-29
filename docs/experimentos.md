@@ -1,0 +1,104 @@
+# Experimentos de rendimiento (Series X, 2560x1440, DLSS Calidad, sin generación de frames)
+
+Método: 3 partidas hasta la segunda cinemática de la cárcel sin el experimento (`run_1_base`, `run_2_base`, `run_3_base`) y 3 con él
+(`run_1_<nombre>`…). Mismo tramo, Wallpaper Engine cerrado. Cada grupo de 3 se resume con la **mediana**, no la media: una partida rara (como la run 1 base, 17 fps frente a 23 y 21,8) no mueve el resultado. Si dos de tres salen raras, se repite. Todos los experimentos van detrás de un
+interruptor, apagados por defecto: una sola compilación sirve para todas las partidas.
+
+## Lista, de más a menos prometedor
+
+| # | Nombre | Interruptor (`-More`) | Origen | Por qué puede ayudar |
+|---|---|---|---|---|
+| 1 | `residencia` | `DEFEAT_RESIDENCY_HIGH=1` | VIctory-NVIDIA (portado) | Con la VRAM llena, Windows saca a la RAM del PC primero las texturas y no los render targets ni los buffers que se leen cada frame. Ellos vieron partidas que "a los 3-4 minutos caen un 40 % y no se recuperan": es lo que nos pasa en la 2ª mitad (31,9 → 12 fps en Series X). |
+| 2 | `envio` | `DEFEAT_SEND_FREE_FIRST=1` | VIctory-NVIDIA (portado) | La tarjeta se queda parada mientras una tanda espera a que vuelvan datos de la anterior; esto manda antes lo que no depende de ellos. Ellos midieron 37 ms por frame de tarjeta parada. |
+| 3 | `drivercache` | `DEFEAT_D3D12_BACKGROUND=0` | Ya en la v3 | El driver recompila shaders en segundo plano durante minutos y quita CPU; en su medición, 1.000-1.200 ms frente a 830-950 ms por frame en la misma escena. Sin código nuevo. |
+| 4 | `detile` | `DEFEAT_GPU_DETILE=1` | Ya en la v3 | Pasa a la tarjeta el desentrelazado de texturas que hoy hace la CPU. En Series X la CPU tarda ~28 ms por frame en preparar. |
+| 5 | `colacopia` | `DEFEAT_UPLOAD_QUEUE=4` | Ya en la v3 | Las subidas grandes (≥4 MB) van por la cola de copia de la tarjeta, en paralelo al dibujo. |
+| 6 | `readback` | `DEFEAT_READ_BACK_POOL=1` | VIctory-NVIDIA (portado) | Reutiliza los buffers de lectura de vuelta en vez de crear ~2 nuevos por frame. Ganancia pequeña pero barata. |
+| 7 | `texturas88` | `DEFEAT_TEXTURE_ROOM_PERCENT=88` | Ya en la v3 | En Series X la VRAM se desborda: dejar un 12 % libre puede evitar que Windows mueva memoria a la RAM. Puede costar algo de nitidez. |
+| 8 | `nivelesxor` | `DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1` | Copia de Ramonsin (portado) | Hoy "niveles bajo demanda" no se aplica a ninguna textura del juego porque casi todas están en modo XOR. Esto deja subir texturas XOR desde la CPU, y así ese modo por fin puede darles memoria nivel a nivel. Riesgo: texturas revueltas si el XOR de algún formato se calcula mal; y sin HELD_LEVELS (ese modo lo apaga) la VRAM subió +3 GB la otra vez. |
+| 9 | `nivelesliberar` | `DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1 DEFEAT_LEVELS_FREE=1` | Copia de Ramonsin (portado) | Lo mismo que `nivelesxor` y, además, cuando el juego suelta un nivel de una textura, su memoria vuelve al pool en vez de quedarse ocupada hasta que se borra la textura. Va directo a la VRAM llena del barco (vegetación blanca). Riesgo: un nivel negro si se suelta antes de tiempo. Se compara con `nivelesxor`, no solo con la base. |
+| 10 | `bury` | `DEFEAT_BURY_ASIDE=1` | Peppacodes (portado) | Los objetos que ya no usa la tarjeta se liberan en un hilo aparte, no en el hilo que recoge los resultados. Allí ahorraba 2 ms por frame de ese hilo. |
+| 11 | `landaside` | `DEFEAT_LAND_ASIDE=1` | Peppacodes (portado) | El reinicio de las listas de comandos ya usadas pasa a un hilo aparte, fuera del hilo que envía. Allí era una décima parte del tiempo del hilo de envío en una CPU de 6 hilos. |
+| 12 | `merge` | `DEFEAT_MERGE_SUBMISSIONS=1` | Peppacodes (portado) | Junta en un solo envío a la tarjeta lo que mandan varias colas del juego. En AnyXboxX: de 28 a ~10,5 envíos por frame y preparar de 48-52 a 40-46 ms. Respeta nuestras marcas de heap. |
+| 13 | `pack` | `DEFEAT_POOL_PACK=1` (con `DEFEAT_TEXTURE_ROOM_PERCENT=88`) | Propio | El pool de texturas pone cada textura nueva en el bloque de 64 MB **más lleno** que tenga sitio, no en el primero. Así los bloques casi vacíos se terminan de vaciar y vuelven a Windows. Sin esto, la tanda C dejó 2 GB de huecos y la VRAM no bajó. Solo sirve junto con un límite de texturas más bajo. |
+| 14 | `mitad` | `DEFEAT_TEXTURE_DROP_MIN=2048` | Propio | Las texturas de 2048 o más de ancho/alto se suben empezando en su segundo nivel (la mitad de lado, un cuarto de bytes); las vistas del nivel 0 enseñan el 1. Usa la misma maquinaria que "niveles que se ven" (`HELD_LEVELS`). Las texturas son ~5 GB de los ~10 de VRAM. Riesgo: menos nitidez de cerca y shaders que leen texeles por coordenada (texto, atlas de la interfaz) podrían verse mal; si pasa, se sube a 4096. |
+| — | `portguard` | `DEFEAT_PORT_GUARD=1` | Peppacodes (sin portar) | −3/4 ms medidos allí, pero cambia el candado central de la vigilancia de memoria en todo `watch.rs`, que difiere mucho del nuestro. Se porta solo si las tandas de CPU dan resultado. |
+
+## Predicción y tandas (con 4 bases y 3 partidas de residencia)
+
+Lo que dicen las bases: la CPU tarda ~22 ms en preparar cada frame en todas las partidas (de eso ~7 ms son copias de memoria del juego y solo ~0,5 ms texturas); la tarjeta va de 8 a 26 ms según cómo esté la VRAM, siempre ~0,7 GB por encima del presupuesto. Subir prioridades de memoria empeora (residencia).
+
+| Experimento | Predicción | Por qué |
+|---|---|---|
+| `drivercache` | Mejora poco o algo | Con `-Preload` el driver tiene menos que recompilar, pero sus hilos compiten con los nuestros en los núcleos rápidos. Sin riesgo visual. |
+| `envio` | Mejora poco | Manda antes lo que no espera resultados; ayuda cuando la tarjeta se queda parada esperando, que en las partidas buenas es poco. Sin riesgo visual. |
+| `readback` | Neutro o mejora muy poco | Ahorra crear ~2 buffers por frame. Sin riesgo. |
+| `bury` | Neutro o mejora poco | Quita trabajo de un hilo que no siempre es el que limita. Sin riesgo. |
+| `landaside` | Mejora poco | Quita trabajo del hilo de envío, que sí está en el camino de cada frame. Sin riesgo. |
+| `merge` | Mejora (la mayor apuesta de CPU) | Menos envíos a la tarjeta, menos coste fijo por envío. Riesgo: cambia el orden de envío entre colas (se respeta lo que el juego pide); si algo parpadea o se cuelga, es este. |
+| `texturas88` | Mejora la tarjeta, texturas algo menos nítidas | Deja más margen de VRAM: va justo a lo que hace bailar la tarjeta. |
+| `detile` | Neutro o peor | Las texturas solo cuestan ~0,5 ms de CPU por frame; pasarlas a la tarjeta gasta VRAM y tiempo de tarjeta. Baja prioridad. |
+| `colacopia` | Neutro | Las subidas grandes (≥4 MB) son pocas por frame. Baja prioridad. |
+| `nivelesxor` | Peor | La otra vez el modo de niveles bajo demanda subió la VRAM +3 GB al apagar "niveles que se ven". Riesgo de texturas revueltas. Al final. |
+| `nivelesliberar` | Peor o neutro | Puede recuperar parte de lo anterior, pero parte de la misma base. Al final. |
+
+Tandas (cada una 3 partidas; se compara la mediana con la base, 21,3 fps; si una tanda empeora, se parte en dos):
+
+| Tanda | `-More` | Qué se busca |
+|---|---|---|
+| A `cpu` | `"DEFEAT_D3D12_BACKGROUND=0 DEFEAT_SEND_FREE_FIRST=1 DEFEAT_READ_BACK_POOL=1 DEFEAT_BURY_ASIDE=1 DEFEAT_LAND_ASIDE=1"` | Lo de CPU sin riesgo visual, todo junto |
+| B `cpu+merge` | A + `" DEFEAT_MERGE_SUBMISSIONS=1"` | Si `merge` suma sobre A (se compara con A) |
+| C `vram` | lo mejor de A/B + `" DEFEAT_TEXTURE_ROOM_PERCENT=88"` | Si dejar margen de VRAM estabiliza la tarjeta |
+| D `niveles` | lo mejor + `" DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1 DEFEAT_LEVELS_FREE=1"` | Solo si C deja la VRAM aún por encima del presupuesto |
+
+`detile` y `colacopia` quedan para el final, sueltos, si sobra tiempo.
+
+## Adoptado
+
+**Tanda B** (`merge`, `drivercache`, `envio`, `readback`, `bury`, `landaside`) va por defecto en el lanzador desde el 29-11-2026: 26,7 fps frente a 21,3 de la base, frame típico 37 ms frente a 47. Para volver a la base: `-More "DEFEAT_MERGE_SUBMISSIONS=0 DEFEAT_D3D12_BACKGROUND=1 DEFEAT_SEND_FREE_FIRST=0 DEFEAT_READ_BACK_POOL=0 DEFEAT_BURY_ASIDE=0 DEFEAT_LAND_ASIDE=0"`.
+
+**Tanda C** (`texturas88`) descartada tal cual: las texturas ocupan menos pero el hueco se queda en bloques de 64 MB del pool a medio usar, y la VRAM no baja. Pendiente: arreglar el pool (bloques más pequeños o compactar).
+
+## Descartados, y por qué
+
+| Experimento | Motivo |
+|---|---|
+| Fusión completa de la última VIctory-NVIDIA | Medida: 2 partidas, ~18 % más lenta (20,6-21,0 fps frente a 25,2). Por eso se prueba pieza a pieza (tabla de arriba). |
+| Niveles bajo demanda (`LEVELS_ON_DEMAND`) solo | Medida: no se aplica a ninguna textura de este juego y desactiva "niveles que se ven"; +3 GB de VRAM. Vuelve en la lista (8 y 9) junto con la subida de texturas XOR, que es lo que le faltaba. |
+| Aliasing de render targets (`ALIAS_TARGETS`) | Medida: rompe el cristal (ruido de colores) y el suelo (manchas azules). Ahorra 350 MB; habría que arreglarlo antes de probarlo. |
+| Afinidad de hilos (`TITLE_AFFINITY`) | Medida: el juego no la usa nunca (0 llamadas en toda una partida). |
+| Barreras redundantes (`BARRIER_TRIM`) | Medida: solo el 0,2 % de las barreras eran redundantes. |
+| Generación de frames | Medida: hunde los fps reales y desborda la VRAM (tu 3080 y la 5070). |
+| `CARD_AWAKE` | Medida por ellos: más lento (17,4 frente a 19,0 fps). |
+| Pipelines de cómputo sueltas (`LOOSE_COMPUTE`) | Medida por ellos: se traducen peor que la vía normal (29 % de draws perdidos frente a 3 %). |
+| `-Fast` (`EXACT_FAST`) | Medida: sin ganancia en esta base. |
+| Núcleo propio para el hilo de envío (`SUBMIT_CORE_ALONE`) | No aplica a tu i7-12700F: en procesadores con núcleos P y E el código no hace nada (el hilo ya va a los rápidos), y ellos midieron 19,0 fps con él frente a 19,6 sin él. |
+| `SAMPLED_EVICT` | Medida por ellos: hace parpadear la vegetación. |
+| Esperar solo pipelines que se puedan hacer ya (`PIPELINE_WAIT_FREE`, `SCREEN_WAIT_ONCE`) | Solo ayuda con la caché vacía; con `-Preload` no aplica. |
+| `LAZY_NARROW` (−5,5 ms de planificación) | Prometedor, pero necesita portar su módulo de copias perezosas entero; se deja para después de esta tanda. |
+| `RANGE_LOCK`, `WINDOW_TAKE`, `KEEP_GUARD_LOCK` | Correcciones de bloqueos al cargar zonas (streaming); poco efecto esperado en fps y mucho código que portar. |
+| Formas nuevas del traductor (`WAVE_PAIR`, `WAVE_FOLDED`) | Van ligadas al traductor nuevo, que forma parte de la fusión más lenta. |
+| Resto de la copia de Ramonsin | Pipelines de cómputo deserializadas (0x218: dejan 342 shaders sin traducir y sin imagen), la descripción de PC en `create_graphics` (más dibujos perdidos), 0x1c8, 0x1e0, 0x220 y el tope de VRAM de Series S. |
+| Resto de los 271 interruptores nuevos | Diagnóstico, mandos, ratón, compatibilidad con otras tarjetas o Linux. |
+
+## Resultados
+
+| Partida | fps media | 1ª / 2ª mitad | Frame típico | p95 | Notas |
+|---|---|---|---|---|---|
+| run_1_base | 17,0 | 17,0 / 16,3 | 61 ms | 70 ms | VRAM llena al minuto (9,6 GB usados de 8,9 GB de presupuesto); tarjeta hasta 50 ms por frame; 12 % de draws perdidos |
+| run_2_base | 23,0 | 20,9 / 24,4 | 42 ms | 54 ms | Tras reiniciar el PC. Misma VRAM llena (9,6 GB de 9,0) pero tarjeta a 10,5 ms de media (22,4 en la run 1) |
+| run_3_base | 21,8 | 19,2 / 23,1 | 46 ms | 55 ms | Sin reiniciar. VRAM 9,8 GB de 8,9; tarjeta a 12,9 ms de media |
+| run_4_base | 20,7 | 19,7 / 20,4 | 47 ms | 59 ms | Sin compartir pantalla en Discord. VRAM 9,7 GB de 9,1; tarjeta 14,4 ms, CPU 22,0 ms |
+| **base (mediana de 4)** | **21,3** | | **47 ms** | **57 ms** | La run 1 se sale (tarjeta al doble sin causa clara en el log); se compara por medianas |
+| run_1_residencia | 18,2 | 17,9 / 17,1 | 56 ms | 64 ms | 29.000 asignaciones con prioridad máxima, 0 rechazadas. VRAM igual (9,8 GB de 8,9). CPU 24,3 ms y tarjeta 18,4 ms, ambas peor que la base |
+| run_2_residencia | 23,6 | 21,7 / 24,6 | 41 ms | 53 ms | Tras reiniciar. 33.000 asignaciones, 0 rechazadas. CPU 21,3 ms, tarjeta 8,3 ms |
+| run_3_residencia | 16,5 | 17,1 / 15,7 | 60 ms | 72 ms | Seguida de la 2, sin reiniciar. CPU 21,4 ms, tarjeta 26,2 ms |
+| **residencia (mediana)** | **18,2** | | **56 ms** | **64 ms** | **Descartado**: 2 de 3 partidas muy por debajo de la base (21,8) |
+| run_1_cpu (tanda A) | 21,4 | 22,2 / 21,1 | 49 ms | 55 ms | Los 5 interruptores activos (envio cortó 4 envíos por frame). CPU 20,3 ms (base ~22), tarjeta 11,4 ms; hilo de envío igual (32,4 ms) |
+| run_1_merge (tanda B) | **26,7** | 21,3 / 30,7 | **37 ms** | **46 ms** | A + merge. Hilo de envío 27,2 ms (32,4 en A y base); 38 entradas de otras colas juntadas por frame; CPU 19,6 ms, tarjeta 7,5 ms |
+| run_1_vram (tanda C) | 24,8 | 21,2 / 27,9 | 40 ms | 48 ms | B + texturas88, justo después de la B. Las texturas bajan de 4,7 a 2,8 GB, pero quedan 2,0 GB vacíos dentro de bloques del pool de 64 MB a medio usar: la VRAM ocupada no baja (9,8 GB) y las texturas cargan menos |
+| run_1_seriesS_B | **36,4** | 27,3 / 42,2 | **29 ms** | 38 ms | **Series S** 720 DLSS Calidad, tanda B por defecto, tras reiniciar. Hilo de envío 20,6 ms, CPU 16,9 ms, tarjeta 3,0 ms. VRAM 9,06 GB de 9,17 (justo por debajo). Draws perdidos 25 %: ~540 por frame son pasadas de ray tracing dejadas fuera a propósito |
+| run_1_seriesS_pack | 32,0 | 24,2 / 38,7 | 31 ms | 42 ms | Series S + `pack`. VRAM en uso 8,8 GB (9,0 sin pack) pero los huecos siguen en 1,6-2,0 GB: las texturas vivas de cada bloque son las que se usan cada frame y no se expulsan. Las texturas esperan porque la admisión queda justo por encima de su línea (8.157 frente a 8.145 MB) con ~4 GB que no son texturas + 1 GB de reservas |
+| run_1_seriesS_room96 | — | — | 43 ms | 62 ms | Solo ~1 minuto de juego (primera cinemática), no comparable. Series S + `pack` + línea de texturas al 96 %: texturas 4,7 GB (3,2 con la línea por defecto), "carga todo", pero algunas esperan cientos o miles de frames porque la admisión sigue en "no room" por las reservas (render targets ~740 MB, buffers ~270 MB, margen de caras 256 MB). Móvil de Lucia en negro |
+| run_movil_showafter0 | 23,9 | 26,3 / 23,2 | 42 ms | 59 ms | Series S + pack + `SHOW_AFTER=0`, hasta la cárcel. El móvil sigue negro: no es `SHOW_AFTER`. En la cinemática del bar se pierden 2.000-2.700 draws por frame por falta de pipeline (270-550 jugando) y el juego llama a 0x1c8 (pipelines gráficas deserializadas, sin implementar) más de 16.000 veces. Recuento de VRAM al final: texturas 5,2 GB en bloques (4,8 usados), render targets/depth/twins 1,35 GB, copias de memoria del juego 1,6 GB, resto 0,9 GB. El presupuesto de Windows bajó a 8,5-8,8 GB y la tarjeta subió a ~20 ms |
+| run_larga_B | (18,5 reales) | 21,3 / 15,8 | 57 ms | 64 ms | Series S, ~20 min, **con generación de frames activada** (33,2 fps contados): no comparable. VRAM 10,1 GB de 8,8: texturas en bloques 5,7 GB (2,3-5,4 usados: hasta 3,4 GB de huecos sin `pack`), render targets/depth/twins 1,6 GB, copias de memoria 1,6 GB, resto 1,2 GB |
