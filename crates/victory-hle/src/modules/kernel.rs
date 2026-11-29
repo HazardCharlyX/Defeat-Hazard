@@ -438,6 +438,94 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }
 
+/// The processor group and the processors of it a thread may run on, as
+/// Windows takes them (`GROUP_AFFINITY`).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GroupAffinity {
+    mask: usize,
+    group: u16,
+    reserved: [u16; 3],
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    #[link_name = "SetThreadGroupAffinity"]
+    fn host_set_thread_group_affinity(thread: *mut c_void, wanted: *const GroupAffinity, previous: *mut GroupAffinity) -> i32;
+    #[link_name = "GetThreadGroupAffinity"]
+    fn host_get_thread_group_affinity(thread: *mut c_void, now: *mut GroupAffinity) -> i32;
+}
+
+/// What becomes of the processors the title ties its threads to
+/// (`VICTORY_TITLE_AFFINITY`): `keep` (unset: as the title asks) or `free`
+/// (left where Windows puts them, the call answered as done). The title
+/// works its masks out for the console's eight cores; on a PC they name
+/// whatever logical processors carry those numbers there: on a hybrid
+/// processor (an i7-12700F: 16 threads of P-cores, then 4 E-cores) not
+/// the same cores, and maybe the very ones our own critical threads are kept
+/// on (`victory_gpu::cores`). Each mask the title asks is logged once.
+fn title_affinity_free() -> bool {
+    static FREE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FREE.get_or_init(|| std::env::var("VICTORY_TITLE_AFFINITY").is_ok_and(|v| v.trim() == "free"))
+}
+
+/// The title's masks seen so far, and how many times each was asked.
+static AFFINITIES: std::sync::Mutex<Vec<(u16, usize, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes the title asking `mask` of `group`; says it once per mask (64 at most).
+fn note_affinity(group: u16, mask: usize) {
+    let mut seen = AFFINITIES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(e) = seen.iter_mut().find(|e| (e.0, e.1) == (group, mask)) {
+        e.2 += 1;
+        return;
+    }
+    if seen.len() < 64 {
+        seen.push((group, mask, 1));
+        tracing::info!(
+            group,
+            mask = format_args!("{mask:#x}"),
+            processors = mask.count_ones(),
+            free = title_affinity_free(),
+            "the title ties a thread to processors (VICTORY_TITLE_AFFINITY=free leaves its threads where Windows puts them)"
+        );
+    }
+}
+
+/// See [`title_affinity_free`].
+pub extern "system" fn SetThreadGroupAffinity(
+    thread: *mut c_void,
+    wanted: *const GroupAffinity,
+    previous: *mut GroupAffinity,
+) -> i32 {
+    if !wanted.is_null() {
+        // SAFETY: the title passes its affinity.
+        let w = unsafe { wanted.read_unaligned() };
+        note_affinity(w.group, w.mask);
+    }
+    #[cfg(windows)]
+    {
+        if title_affinity_free() {
+            if !previous.is_null() {
+                let mut now = GroupAffinity::default();
+                // SAFETY: the title's thread handle and our structure.
+                if unsafe { host_get_thread_group_affinity(thread, &mut now) } != 0 {
+                    // SAFETY: the title's output.
+                    unsafe { previous.write_unaligned(now) };
+                }
+            }
+            return 1;
+        }
+        // SAFETY: the title's arguments, passed on.
+        unsafe { host_set_thread_group_affinity(thread, wanted, previous) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (thread, previous);
+        1
+    }
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -473,6 +561,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(TerminateProcess),
             hle_export!(SetUnhandledExceptionFilter),
             hle_export!(SetThreadPriority),
+            hle_export!(SetThreadGroupAffinity),
         ],
     }
 }
@@ -689,6 +778,27 @@ mod tests {
 
     /// The title's idle and lowest threads run below normal; the others as
     /// it sets them.
+    #[test]
+    #[cfg(windows)]
+    fn a_title_affinity_is_noted_and_passed_on() {
+        use windows_sys::Win32::System::Threading::GetCurrentThread;
+        std::thread::spawn(|| {
+            // SAFETY: plain calls on this thread.
+            let thread = unsafe { GetCurrentThread() };
+            let mut now = GroupAffinity::default();
+            // SAFETY: this thread, our structure.
+            assert_ne!(unsafe { host_get_thread_group_affinity(thread, &mut now) }, 0);
+            let mut previous = GroupAffinity::default();
+            // Its own affinity again: done, and the one before given back.
+            assert_eq!(SetThreadGroupAffinity(thread, &now, &mut previous), 1);
+            assert_eq!((previous.group, previous.mask), (now.group, now.mask));
+            let seen = AFFINITIES.lock().unwrap();
+            assert!(seen.iter().any(|e| (e.0, e.1) == (now.group, now.mask)));
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn no_title_thread_waits_for_idle_processors() {
         let given: Vec<i32> = [-15, -2, -1, 0, 1, 2, 15].into_iter().map(title_priority).collect();
