@@ -8,7 +8,7 @@
 #   .\Defeatv2-RTX3080.cmd -SeriesS                  Series S profile (1280x720 inside, faster, softer)
 #   .\Defeatv2-RTX3080.cmd -FrameGen                 frame generation: DLSS Frame Generation on an RTX 40/50,
 #                                                    AMD FSR 3 (2x) elsewhere (Get-AMD-FSR.cmd once for it)
-#   .\Defeatv2-RTX3080.cmd -FrameGen -FgType dlss -FrameGenX 4   DLSS Frame Generation, 4x (RTX 50)
+#   .\Defeatv2-RTX3080.cmd -FrameGen -FrameGenX 4      DLSS Frame Generation, 4x (RTX 50)
 #   .\Defeatv2-RTX3080.cmd -TextureRoom 88           the card's whole use kept under that share of its budget
 #                                                    (unset: the layer's own line; 90 with frame generation)
 #   .\Defeatv2-RTX3080.cmd -Preload                  every shader made before the game starts (long, once
@@ -21,8 +21,8 @@
 #
 # DLSS needs NVIDIA's files once: Get-NVIDIA-DLSS.cmd. Frame generation (-FrameGen, or FRAME GENERATION in
 # F1) is DLSS Frame Generation where the card has it (RTX 40: 2x, RTX 50: up to 6x) and AMD's FSR 3 (2x at most)
-# elsewhere, as on an RTX 3080; FSR 3 needs AMD's files once: Get-AMD-FSR.cmd. -FgType (or FRAME GEN TYPE in
-# F1) picks one by hand. Without frame generation nothing is made ready and the whole texture budget stays the
+# elsewhere, as on an RTX 3080 (picked by the card, never by hand); FSR 3 needs AMD's files once:
+# Get-AMD-FSR.cmd. Without frame generation nothing is made ready and the whole texture budget stays the
 # title's; with it, the card's whole use is kept under 90 % of its budget (-TextureRoom changes it).
 #
 # Measured and left out (2026-11-28, RTX 3080 with Resizable BAR): VICTORY_WC_BAR=1 flickered and broke
@@ -41,9 +41,8 @@ param(
     [ValidateSet('off', 'dlaa', 'quality', 'balanced', 'performance')][string]$Dlss = 'quality',
     # Frames begin every 1/Fps s whatever the title asks (it asks 1/30). 1000: no cap.
     [ValidateRange(1, 1000)][int]$Fps = 1000,
-    # Frame generation; which one: auto (DLSS Frame Generation on an RTX 40/50, else FSR 3), dlss or fsr.
+    # Frame generation: DLSS Frame Generation on an RTX 40/50, else FSR 3 (picked by the card).
     [switch]$FrameGen,
-    [ValidateSet('auto', 'dlss', 'fsr')][string]$FgType = 'auto',
     # Frames shown for each one rendered: 2 to 6 with DLSS Frame Generation (more than 2 needs an RTX 50; the
     # layer gives no more than the card does), always 2 with FSR 3.
     [ValidateRange(2, 6)][int]$FrameGenX = 2,
@@ -114,12 +113,11 @@ if ($menu.Contains('VICTORY_MENU_FRAMEGEN')) {
     $FrameGen = $menu['VICTORY_MENU_FRAMEGEN'] -match '^[1-6]$'
     if ($menu['VICTORY_MENU_FRAMEGEN'] -match '^[2-6]$') { $FrameGenX = [int]$menu['VICTORY_MENU_FRAMEGEN'] }
 }
-if ($menu['VICTORY_MENU_FG_TYPE'] -in 'auto', 'dlss', 'fsr') { $FgType = $menu['VICTORY_MENU_FG_TYPE'] }
-# Which frame generation runs: auto takes DLSS Frame Generation on a GeForce RTX 40 or 50, which have it.
+# Which frame generation runs: DLSS Frame Generation on a GeForce RTX 40 or 50, which have it, else FSR 3.
 $gpu = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA' } |
     Select-Object -First 1 -ExpandProperty Name)
 $dlssFgCard = $gpu -match 'RTX\s*(40|50)\d\d'
-$fg = if ($FgType -ne 'auto') { $FgType } elseif ($dlssFgCard) { 'dlss' } else { 'fsr' }
+$fg = if ($dlssFgCard) { 'dlss' } else { 'fsr' }
 if ($menu['VICTORY_MENU_FPS'] -match '^\d+$' -and [int]$menu['VICTORY_MENU_FPS'] -ge 1 -and [int]$menu['VICTORY_MENU_FPS'] -le 1000) { $fpsWanted = [int]$menu['VICTORY_MENU_FPS'] }
 
 $settings = @{
@@ -153,6 +151,9 @@ $settings = @{
     VICTORY_BVH_MISS = '1'; VICTORY_NAN_SCRUB = '1'
     # Pixel programs keep the console's early depth test
     VICTORY_EARLY_DEPTH = '1'
+    # Only the title's barrier groups that end a shader write wait for every earlier one (2026-11-29, RTX 3080,
+    # to the boat: in both of the best runs; with every group waiting the card drained some 700 times a frame)
+    VICTORY_GROUP_WAITS = 'ended'
     # Left out: the decal heap's defragmentation (5.6 ms of GPU a frame) and the heat-haze pass (smeared blocks)
     VICTORY_LEAVE_OUT = '02384a60fda6f2d0,731a39171b568298'
     # Pipelines the title makes are written down, so `defeatv2 warm` can make them ahead
@@ -218,8 +219,11 @@ if ($Timeline -gt 0) {
     }
 }
 if ($fpsWanted -gt 0) { $settings.VICTORY_FRAME_INTERVAL_US = [string][int][math]::Round(1000000 / $fpsWanted) }
+# Of what the menu saved, only its own lines: the switches it no longer offers (light estimates, ray tracing,
+# soft views and the rest, kept in files from before) are set here and nowhere else.
+$menuSwitches = 'VICTORY_FPS_LINE', 'VICTORY_PANEL', 'VICTORY_FULLSCREEN', 'VICTORY_DLSS_PRESET'
 foreach ($k in $menu.Keys) {
-    if ($k -like 'VICTORY_MENU_*') { continue }
+    if ($k -notin $menuSwitches) { continue }
     if ($menu[$k]) { $settings[$k] = $menu[$k] } else { $settings.Remove($k) }
 }
 # Only the frame generation chosen above, whatever else the menu saved.
@@ -243,7 +247,6 @@ $settings.VICTORY_MENU_RES = $Res
 $settings.VICTORY_MENU_DLSS = if ($settings.VICTORY_DLSS -eq '1') { $Dlss } else { 'off' }
 $settings.VICTORY_MENU_S_RES = if ($settings.VICTORY_DLSS -eq '1') { $sRes } else { '720' }
 $settings.VICTORY_MENU_FRAMEGEN = if (-not $FrameGen) { '0' } elseif ($fg -eq 'dlss') { [string]$FrameGenX } else { '2' }
-$settings.VICTORY_MENU_FG_TYPE = $FgType
 $settings.VICTORY_MENU_FPS = [string]$fpsWanted
 $settings.VICTORY_MENU_FILE = $menuFile
 $settings.VICTORY_MENU_PLAY = $MyInvocation.MyCommand.Path
