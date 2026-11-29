@@ -222,6 +222,12 @@ foreach ($k in $menu.Keys) {
     if ($k -like 'VICTORY_MENU_*') { continue }
     if ($menu[$k]) { $settings[$k] = $menu[$k] } else { $settings.Remove($k) }
 }
+# Control prompts: the gamepad's buttons, as on the console; key caps only with MOUSE AND KEYBOARD on (F1,
+# VICTORY_MNK=1). The base draws key caps unless VICTORY_PROMPTS says otherwise (2026-11-29: PC keys showed
+# while playing with a pad). -More VICTORY_PROMPTS=keys forces them.
+if (-not $settings.Contains('VICTORY_PROMPTS')) {
+    $settings.VICTORY_PROMPTS = if ($settings.VICTORY_MNK -eq '1') { 'keys' } else { 'pad' }
+}
 # Only the frame generation chosen above, whatever else the menu saved.
 if (-not $FrameGen) { foreach ($k in 'VICTORY_FRAMEGEN', 'VICTORY_FSR_FRAMEGEN', 'VICTORY_FRAMEGEN_X') { $settings.Remove($k) } }
 elseif ($fg -eq 'fsr') { $settings.Remove('VICTORY_FRAMEGEN') }
