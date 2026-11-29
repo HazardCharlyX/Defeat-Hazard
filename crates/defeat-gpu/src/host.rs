@@ -258,6 +258,46 @@ fn buffer_resident(device: &ID3D12Device, object: &impl Interface) -> windows::c
     if wait_resident_buffers() { resident(device, object) } else { Ok(()) }
 }
 
+/// Whether memory of the card that shaders use every frame is made with the
+/// highest residency priority (`DEFEAT_RESIDENCY_HIGH=1`; off by default):
+/// card buffers (card sides of title buffers and windows, hash buffers) and
+/// render targets, depth, and unordered-access textures and their twins.
+/// Plain textures keep the normal priority. When the card's budget runs short
+/// the system moves memory into the PC's, and with this it moves plain
+/// textures first. Upstream saw runs step once into frames 40% slower after
+/// three or four minutes and stay there, as if something read every frame
+/// had gone to the PC's memory. (Ported for docs/experimentos.md.)
+fn residency_high() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DEFEAT_RESIDENCY_HIGH").is_some_and(|v| v == "1"))
+}
+
+/// Gives new card memory shaders use every frame the highest residency
+/// priority, with [`residency_high`].
+pub(crate) fn hot(device: &ID3D12Device, object: &impl Interface) {
+    if !residency_high() {
+        return;
+    }
+    let (Ok(device), Ok(object)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+        return;
+    };
+    // SAFETY: a live heap or resource of the device's, one object and one priority.
+    let set = unsafe { device.SetResidencyPriority(1, &Some(object), &D3D12_RESIDENCY_PRIORITY_MAXIMUM) };
+    let n = HOT[0].fetch_add(1, Ordering::Relaxed) + 1;
+    if set.is_err() {
+        HOT[1].fetch_add(1, Ordering::Relaxed);
+    }
+    if n == 1 || n.is_multiple_of(1000) {
+        tracing::info!(
+            "card memory shaders use every frame kept on the card before textures (DEFEAT_RESIDENCY_HIGH), since the start: {n} allocations, {} refused",
+            HOT[1].load(Ordering::Relaxed)
+        );
+    }
+}
+
+/// Allocations [`hot`] gave the highest priority, and those the system refused.
+static HOT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 fn buffer_mapped(device: &ID3D12Device) -> windows::core::Result<()> {
     if wait_resident_buffers() { mapped(device) } else { Ok(()) }
 }
@@ -3805,6 +3845,63 @@ pub(crate) fn will_meet(list: &HostList, wait: &crate::list::ValueWait) -> bool 
 /// Lists and the order they run in.
 type Run<T> = (Vec<T>, Vec<usize>);
 
+/// Whether a submission sent ahead is cut before its first list that waits
+/// for flights, and the lists in front of it go to the card at once
+/// (`DEFEAT_SEND_FREE_FIRST=1`; off by default). Upstream measured the card
+/// standing 37 ms a frame with nothing of ours queued while the submitting
+/// thread worked: a submission that reads what the flights write waits for
+/// them to land, the card runs dry, and its lists are prepared after that
+/// with the card standing. Its first lists may read nothing the flights
+/// write: those now run behind the flights while the thread waits and
+/// prepares the rest. (Ported for docs/experimentos.md.)
+fn send_free_first() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("DEFEAT_SEND_FREE_FIRST"))
+}
+
+/// Since the last frame-rate line ([`send_free_first`]): submissions cut,
+/// the lists sent in front, and all the lists of those submissions.
+static FREE_FIRST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// With [`send_free_first`]: before which of `runs` the submission is cut,
+/// the first that flights in the air stop, if lists come before it that
+/// they stop in no way (taken together, as a submission of their own).
+fn free_cut(runs: &[&HostList]) -> Option<usize> {
+    if !send_free_first() || runs.len() < 2 {
+        return None;
+    }
+    let (written, copies) = {
+        let line = line();
+        if line.written.is_empty() {
+            return None;
+        }
+        (line.written.clone(), card_steps::copies(&line))
+    };
+    let cut = (0..runs.len()).find(|&n| blocked_by(&written, &runs[n..=n], false).is_some())?;
+    let ahead = &runs[..cut];
+    if cut == 0 || blocked_by(&written, ahead, false).is_some() || card_steps::copied_read(&copies, ahead) {
+        return None;
+    }
+    FREE_FIRST[0].fetch_add(1, Ordering::Relaxed);
+    FREE_FIRST[1].fetch_add(cut as u64, Ordering::Relaxed);
+    FREE_FIRST[2].fetch_add(runs.len() as u64, Ordering::Relaxed);
+    Some(cut)
+}
+
+/// For the frame-rate line ([`send_free_first`]).
+fn free_first_log(frames: f64) {
+    if !send_free_first() || frames <= 0.0 {
+        return;
+    }
+    let f: Vec<f64> = FREE_FIRST.iter().map(|f| f.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    tracing::info!(
+        "submissions cut in front of their first list that waits for flights, per frame (DEFEAT_SEND_FREE_FIRST=1): {:.1}, {:.1} lists sent in front of {:.1}",
+        f[0],
+        f[1],
+        f[2]
+    );
+}
+
 /// `order`'s first `cut` places and the rest, each with the lists they name;
 /// as it was if a list is named on both sides.
 fn split<T>(lists: Vec<T>, order: Vec<usize>, cut: usize) -> Result<[Run<T>; 2], Run<T>> {
@@ -4453,6 +4550,7 @@ fn late_line(frames: f64) {
     card_steps::log(frames);
     crate::port::log(frames);
     crate::port_cbv::log(frames);
+    free_first_log(frames);
     crate::picked::log(frames);
     #[cfg(feature = "diagnostics")]
     log_blame(frames);
@@ -5964,7 +6062,7 @@ impl Host {
         late_threads();
         if let Some(cut) = {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
-            card_steps::cut_for(&runs)
+            card_steps::cut_for(&runs).or_else(|| free_cut(&runs))
         } {
             match split(lists, order, cut) {
                 Ok([(lists, order), (more, behind)]) => {
@@ -10007,10 +10105,43 @@ impl Host {
         &self.queue
     }
 
-    /// A buffer in the upload heap, mapped for writing.
     /// A buffer of `size` bytes the card writes and we read (a read back),
-    /// in the state copies into it need.
+    /// in the state copies into it need. With `DEFEAT_READ_BACK_POOL=1` (off
+    /// by default) one made before is given again when nobody else holds it:
+    /// every holder keeps its buffer until the list that copies into it has
+    /// run, so a buffer only the pool holds is not in use. Upstream saw about
+    /// two buffers made a frame here. Buffers up to `LARGEST` are kept (up to
+    /// 16 MiB rounded up to a power of two from 64 KiB, larger ones to a
+    /// multiple of 8 MiB), up to `KEPT` and `KEPT_BYTES` in all; one nobody
+    /// holds makes room for a new size when the pool is full. (Ported for
+    /// docs/experimentos.md.)
     pub(crate) fn read_back_buffer(&self, size: u64) -> Option<ID3D12Resource> {
+        const LARGEST: u64 = 256 << 20;
+        const KEPT: usize = 48;
+        const KEPT_BYTES: u64 = 1 << 30;
+        static POOL: Mutex<Vec<(u64, ID3D12Resource)>> = Mutex::new(Vec::new());
+        static ON: OnceLock<bool> = OnceLock::new();
+        // SAFETY: a live buffer of the pool's; the count before the
+        // reference taken here tells whether anyone else holds it, and only
+        // the pool hands it out, under its lock.
+        let idle = |buffer: &ID3D12Resource| unsafe {
+            let vtable = Interface::vtable(buffer);
+            let count = (vtable.base__.base__.base__.base__.AddRef)(buffer.as_raw());
+            (vtable.base__.base__.base__.base__.Release)(buffer.as_raw());
+            count == 2
+        };
+        let pooled = size <= LARGEST && *ON.get_or_init(|| std::env::var_os("DEFEAT_READ_BACK_POOL").is_some_and(|v| v == "1"));
+        let size = match size {
+            _ if !pooled => size,
+            0..=0x100_0000 => size.max(64 << 10).next_power_of_two(),
+            _ => size.next_multiple_of(8 << 20),
+        };
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if pooled
+            && let Some((_, buffer)) = pool.iter().find(|(kept, buffer)| *kept == size && idle(buffer))
+        {
+            return Some(buffer.clone());
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_READBACK,
             ..Default::default()
@@ -10041,7 +10172,23 @@ impl Host {
             )
         };
         match made {
-            Ok(()) => buffer,
+            Ok(()) => {
+                if pooled && let Some(buffer) = &buffer {
+                    let full = |pool: &Vec<(u64, ID3D12Resource)>| {
+                        pool.len() >= KEPT || pool.iter().map(|(kept, _)| kept).sum::<u64>() + size > KEPT_BYTES
+                    };
+                    while full(&pool) {
+                        let Some(i) = pool.iter().position(|(_, b)| idle(b)) else {
+                            break;
+                        };
+                        pool.swap_remove(i);
+                    }
+                    if !full(&pool) {
+                        pool.push((size, buffer.clone()));
+                    }
+                }
+                buffer
+            }
             Err(e) => {
                 tracing::warn!(error = %e, size, "no read-back buffer");
                 None
@@ -11733,6 +11880,7 @@ impl Host {
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
                     buffer_resident(&self.device, b)?;
+                    hot(&self.device, b);
                     buffer_mapped(&self.device)?;
                     b.Map(0, None, Some(&mut data))
                 })
@@ -11786,6 +11934,11 @@ impl Host {
             crate::book::made(b, || "an unordered access buffer".into());
         }
         let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| buffer_resident(&self.device, b))).and_then(|()| buffer_mapped(&self.device));
+        if made.is_ok()
+            && let Some(b) = &buffer
+        {
+            hot(&self.device, b);
+        }
         match made {
             Ok(()) => buffer,
             Err(e) => {

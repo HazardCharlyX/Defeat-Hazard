@@ -1,0 +1,46 @@
+# Experimentos de rendimiento (Series X, 2560x1440, DLSS Calidad, sin generación de frames)
+
+Método: 3 partidas hasta el barco sin el experimento (`run_1_base`, `run_2_base`, `run_3_base`) y 3 con él
+(`run_1_<nombre>`…). Mismo tramo, Wallpaper Engine cerrado. Todos los experimentos van detrás de un
+interruptor, apagados por defecto: una sola compilación sirve para todas las partidas.
+
+## Lista, de más a menos prometedor
+
+| # | Nombre | Interruptor (`-More`) | Origen | Por qué puede ayudar |
+|---|---|---|---|---|
+| 1 | `residencia` | `DEFEAT_RESIDENCY_HIGH=1` | VIctory-NVIDIA (portado) | Con la VRAM llena, Windows saca a la RAM del PC primero las texturas y no los render targets ni los buffers que se leen cada frame. Ellos vieron partidas que "a los 3-4 minutos caen un 40 % y no se recuperan": es lo que nos pasa en la 2ª mitad (31,9 → 12 fps en Series X). |
+| 2 | `envio` | `DEFEAT_SEND_FREE_FIRST=1` | VIctory-NVIDIA (portado) | La tarjeta se queda parada mientras una tanda espera a que vuelvan datos de la anterior; esto manda antes lo que no depende de ellos. Ellos midieron 37 ms por frame de tarjeta parada. |
+| 3 | `drivercache` | `DEFEAT_D3D12_BACKGROUND=0` | Ya en la v3 | El driver recompila shaders en segundo plano durante minutos y quita CPU; en su medición, 1.000-1.200 ms frente a 830-950 ms por frame en la misma escena. Sin código nuevo. |
+| 4 | `detile` | `DEFEAT_GPU_DETILE=1` | Ya en la v3 | Pasa a la tarjeta el desentrelazado de texturas que hoy hace la CPU. En Series X la CPU tarda ~28 ms por frame en preparar. |
+| 5 | `colacopia` | `DEFEAT_UPLOAD_QUEUE=4` | Ya en la v3 | Las subidas grandes (≥4 MB) van por la cola de copia de la tarjeta, en paralelo al dibujo. |
+| 6 | `readback` | `DEFEAT_READ_BACK_POOL=1` | VIctory-NVIDIA (portado) | Reutiliza los buffers de lectura de vuelta en vez de crear ~2 nuevos por frame. Ganancia pequeña pero barata. |
+| 7 | `texturas88` | `DEFEAT_TEXTURE_ROOM_PERCENT=88` | Ya en la v3 | En Series X la VRAM se desborda: dejar un 12 % libre puede evitar que Windows mueva memoria a la RAM. Puede costar algo de nitidez. |
+
+## Descartados, y por qué
+
+| Experimento | Motivo |
+|---|---|
+| Fusión completa de la última VIctory-NVIDIA | Medida: 2 partidas, ~18 % más lenta (20,6-21,0 fps frente a 25,2). Por eso se prueba pieza a pieza (tabla de arriba). |
+| Niveles bajo demanda (`LEVELS_ON_DEMAND`) | Medida: no se aplica a ninguna textura de este juego y desactiva "niveles que se ven"; +3 GB de VRAM. |
+| Aliasing de render targets (`ALIAS_TARGETS`) | Medida: rompe el cristal (ruido de colores) y el suelo (manchas azules). Ahorra 350 MB; habría que arreglarlo antes de probarlo. |
+| Afinidad de hilos (`TITLE_AFFINITY`) | Medida: el juego no la usa nunca (0 llamadas en toda una partida). |
+| Barreras redundantes (`BARRIER_TRIM`) | Medida: solo el 0,2 % de las barreras eran redundantes. |
+| Generación de frames | Medida: hunde los fps reales y desborda la VRAM (tu 3080 y la 5070). |
+| `CARD_AWAKE` | Medida por ellos: más lento (17,4 frente a 19,0 fps). |
+| Pipelines de cómputo sueltas (`LOOSE_COMPUTE`) | Medida por ellos: se traducen peor que la vía normal (29 % de draws perdidos frente a 3 %). |
+| `-Fast` (`EXACT_FAST`) | Medida: sin ganancia en esta base. |
+| Núcleo propio para el hilo de envío (`SUBMIT_CORE_ALONE`) | No aplica a tu i7-12700F: en procesadores con núcleos P y E el código no hace nada (el hilo ya va a los rápidos), y ellos midieron 19,0 fps con él frente a 19,6 sin él. |
+| `SAMPLED_EVICT` | Medida por ellos: hace parpadear la vegetación. |
+| Esperar solo pipelines que se puedan hacer ya (`PIPELINE_WAIT_FREE`, `SCREEN_WAIT_ONCE`) | Solo ayuda con la caché vacía; con `-Preload` no aplica. |
+| `LAZY_NARROW` (−5,5 ms de planificación) | Prometedor, pero necesita portar su módulo de copias perezosas entero; se deja para después de esta tanda. |
+| `RANGE_LOCK`, `WINDOW_TAKE`, `KEEP_GUARD_LOCK` | Correcciones de bloqueos al cargar zonas (streaming); poco efecto esperado en fps y mucho código que portar. |
+| Formas nuevas del traductor (`WAVE_PAIR`, `WAVE_FOLDED`) | Van ligadas al traductor nuevo, que forma parte de la fusión más lenta. |
+| Resto de los 271 interruptores nuevos | Diagnóstico, mandos, ratón, compatibilidad con otras tarjetas o Linux. |
+
+## Resultados
+
+| Partida | fps media | 1ª / 2ª mitad | Frame típico | p95 | Notas |
+|---|---|---|---|---|---|
+| run_1_base | | | | | |
+| run_2_base | | | | | |
+| run_3_base | | | | | |
