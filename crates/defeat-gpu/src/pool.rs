@@ -1031,6 +1031,24 @@ fn give_back_to(texture: &ID3D12Resource, piece: Piece, small: u64, to: &'static
     }
 }
 
+/// `DEFEAT_POOL_MOST_KB` (unset or 0: off, at least 64): textures larger
+/// than this are not placed in the pool's 64 MiB blocks but made in
+/// allocations of their own. A block goes back to Windows only when it is
+/// wholly empty, and textures the title uses every frame stay in nearly
+/// every block: in run_1_evict the textures fell from 4.7 to 2.5 GB while
+/// the blocks stayed at 4.9 GB and the card at 9.6 GB of an 8.7 GB budget,
+/// GPU-bound at 15.7 fps. A texture of its own gives its bytes back when it
+/// goes.
+fn pool_most() -> Option<u64> {
+    static MOST: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        let kb = std::env::var("DEFEAT_POOL_MOST_KB").ok()?.trim().parse::<u64>().ok().filter(|&kb| kb > 0)?;
+        let kb = kb.max(64);
+        tracing::info!(kb, "textures larger than this are made outside the pool's blocks (DEFEAT_POOL_MOST_KB)");
+        Some(kb << 10)
+    })
+}
+
 /// A texture of `desc` (no target, depth or unordered access) in a block;
 /// `None`: not pooled, or the host refused.
 ///
@@ -1071,6 +1089,11 @@ pub(crate) unsafe fn texture(
     } else {
         0
     };
+    // Larger textures in allocations of their own (`DEFEAT_POOL_MOST_KB`):
+    // what is freed goes back to Windows at once, not into a hole.
+    if pool_most().is_some_and(|most| info.SizeInBytes > most) {
+        return None;
+    }
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (piece, heap, again) = take_from(&TEXTURES, info.SizeInBytes, info.Alignment.max(1), Ripe::now, || {
         let desc = D3D12_HEAP_DESC {
