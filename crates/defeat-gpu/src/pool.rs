@@ -609,6 +609,13 @@ pub(crate) fn texture_room() -> u64 {
     lock(&TEXTURES).free_bytes
 }
 
+/// For the VRAM census: bytes of the texture blocks, and of the pieces
+/// textures hold in them.
+pub(crate) fn texture_blocks() -> [u64; 2] {
+    let blocks = lock(&TEXTURES).blocks.iter().flatten().count() as u64 * BLOCK;
+    [blocks, HELD.load(Ordering::Relaxed)]
+}
+
 /// The widest free range of the texture blocks now: a texture no wider is
 /// placed without a new block. Unlike [`texture_room`], pieces that rest are
 /// not in it, nor is free space split into ranges too small to use.

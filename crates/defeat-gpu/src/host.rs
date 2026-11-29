@@ -10805,6 +10805,31 @@ impl Meter {
                         if weighed < effective { "room" } else { "no room, new textures wait" }
                     );
                 }
+                // What the card's memory holds, by what made it, as far as
+                // we count it; the rest is the driver's and DLSS's, pipelines,
+                // heaps and what no counter here sees.
+                if let Some([_, used, ..]) = host().and_then(|h| h.video_memory()) {
+                    let [blocks, held] = crate::pool::texture_blocks();
+                    let filled = crate::resource::KINDS[1].load(Ordering::Relaxed);
+                    let all_textures = crate::resource::HOST_TEXTURES[1].load(Ordering::Relaxed);
+                    let targets = all_textures.saturating_sub(filled) + crate::alias_rt::allocated_bytes();
+                    let unpooled = filled.saturating_sub(held);
+                    let cards = crate::shadow::live_span_bytes() + crate::shadow::card_twin_bytes();
+                    let tiles = crate::tiles::given_total();
+                    let counted = blocks + unpooled + targets + cards + tiles;
+                    let mb = |b: u64| b >> 20;
+                    tracing::info!(
+                        "VRAM census: {} MB in use = texture blocks {} MB ({} MB held by textures) + textures of their own                          {} MB + render targets, depth and twins {} MB + copies of title memory {} MB + levels on demand {} MB                          + the rest {} MB (driver, DLSS, pipelines, heaps, buffers of ours)",
+                        mb(used),
+                        mb(blocks),
+                        mb(held),
+                        mb(unpooled),
+                        mb(targets),
+                        mb(cards),
+                        mb(tiles),
+                        mb(used.saturating_sub(counted)),
+                    );
+                }
                 let first_full = crate::draw::HEAP_TEXTURES_FIRST_FULL.swap(0, Ordering::Relaxed);
                 let [allow, explicit, no_memory, allowance_off, filled, whole] =
                     crate::resource::first_upload_reasons();
