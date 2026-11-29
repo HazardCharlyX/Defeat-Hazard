@@ -13,15 +13,15 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-defeatv2-core = { path = "crates/victory-core" }
-defeatv2-pe = { path = "crates/victory-pe" }
-defeatv2-loader = { path = "crates/victory-loader" }
-defeatv2-hle = { path = "crates/victory-hle" }
-defeatv2-gpu = { path = "crates/victory-gpu" }
-defeatv2-shader = { path = "crates/victory-shader" }
-defeatv2-formats = { path = "crates/victory-formats" }
-defeatv2-pipeline = { path = "crates/victory-pipeline" }
-defeatv2-game = { path = "crates/victory-game" }
+defeat-core = { path = "crates/defeat-core" }
+defeat-pe = { path = "crates/defeat-pe" }
+defeat-loader = { path = "crates/defeat-loader" }
+defeat-hle = { path = "crates/defeat-hle" }
+defeat-gpu = { path = "crates/defeat-gpu" }
+defeat-shader = { path = "crates/defeat-shader" }
+defeat-formats = { path = "crates/defeat-formats" }
+defeat-pipeline = { path = "crates/defeat-pipeline" }
+defeat-game = { path = "crates/defeat-game" }
 
 # External crates
 anyhow = "1.0.104"
@@ -73,7 +73,7 @@ opt-level = 2
 debug = "line-tables-only"
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p defeatv2 --features diagnostics`),
+# feature (`cargo build --profile diag -p defeat-hazard --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
