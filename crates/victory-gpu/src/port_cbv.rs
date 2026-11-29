@@ -68,6 +68,11 @@ pub(crate) fn copied(aligned: bool) {
     STATS[if aligned { 2 } else { 3 }].fetch_add(1, Relaxed);
 }
 
+/// A title slot's constant buffer view got a raw twin.
+pub(crate) fn twinned() {
+    STATS[4].fetch_add(1, Relaxed);
+}
+
 /// Whether a constant buffer at host address `gpu` can be a raw view of
 /// those bytes: on 16 bytes.
 pub(crate) fn raw_ok(gpu: u64) -> bool {

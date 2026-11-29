@@ -1,6 +1,6 @@
 # foxhound
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer that runs an Xbox Series title
+A fork of [Defeatv2-Hazard](https://github.com/Marvisak/Defeatv2-Hazard), a compatibility layer that runs an Xbox Series title
 natively on Windows from files **you** supply. foxhound is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
 DLSS Frame Generation in place of the title's own upscaling, the Series X profile at a native 2560x1440, and fewer
 stalls at scene cuts.
@@ -55,11 +55,11 @@ What is known to be wrong:
 ```powershell
 git clone https://github.com/readmet3xt-lab/foxhound
 cd foxhound
-cargo build --release --locked -p victory
+cargo build --release --locked -p defeatv2
 ```
 
 The diagnostics build (frame timelines, captures, GPU timing) is optional:
-`cargo build --locked --profile diag -p victory --features diagnostics`.
+`cargo build --locked --profile diag -p defeatv2 --features diagnostics`.
 
 ## Set up
 
@@ -80,14 +80,14 @@ The diagnostics build (frame timelines, captures, GPU timing) is optional:
    [Environment]::SetEnvironmentVariable('VICTORY_STREAMLINE_DIR', 'D:\sdk\streamline-sdk-v2.14.16\bin\x64', 'User')
    ```
 
-   Check it without the title: `target\release\victory.exe upscaler-check --device` (and `--present` for Frame
+   Check it without the title: `target\release\defeatv2.exe upscaler-check --device` (and `--present` for Frame
    Generation). Details: [docs/dlss.md](docs/dlss.md). Without Streamline the launcher runs without DLSS.
 
 3. **Translate the shaders ahead** (a few minutes, once per new build of foxhound):
 
    ```powershell
    $env:VICTORY_HOST_WAVE = '32'   # NVIDIA runs 32-lane waves; leave it out on AMD
-   target\release\victory.exe shaders
+   target\release\defeatv2.exe shaders
    ```
 
 ## Run
@@ -118,7 +118,7 @@ makes (`VICTORY_PIPELINE_BOOK=1`, set by the launcher); afterwards make them all
 
 ```powershell
 $env:VICTORY_HOST_WAVE = '32'
-target\release\victory.exe warm
+target\release\defeatv2.exe warm
 ```
 
 The NVIDIA driver keeps its compiled pipelines **per program path**: a build run from another folder starts cold.
@@ -135,11 +135,13 @@ Every `VICTORY_...` switch is described in a comment where the code reads it. Th
 | `VICTORY_NATIVE_1440P` | on | Series X renders and outputs 2560x1440 (image patched) |
 | `VICTORY_SOFT_VIEWS` | `copies` | the title's tiled-heap page mappings kept without Windows views: no freezes at scene cuts |
 | `VICTORY_WC_NO_BACK`, `_MIN_KB` | `1`, `1024` | shader writes into big write-combined copies are not copied back |
+| `VICTORY_GPU_RO_SKIP`, `_CHECK` | on (`0` off), off | subtracts GPU-read-only (`PAGE_GRAPHICS_*`) sub-ranges from shader UAV write declarations; `_CHECK=1` keeps full ranges and warns if a GPU compare sees any write in them |
 | `VICTORY_AMBIENT`, `VICTORY_AMBIENT_SPECULAR` | `0.8`, `1` | estimates of indirect light and of reflections (no ray tracing) |
 | `VICTORY_EARLY_DEPTH` | on | pixel programs keep the console's early depth test |
 | `VICTORY_PRELUDE_UPLOADS`, `VICTORY_SHOW_NEW_LATER`, `VICTORY_TABLED_REREAD` | on | texture upload order and slot changes (flicker, device losses) |
 | `VICTORY_SYNC_IN_PLACE`, `VICTORY_SPANS_QUICK`, `VICTORY_HEAP_SYNC_AT_SUBMIT` | on | cheaper descriptor-heap bookkeeping |
 | `VICTORY_PORT_CONSTANTS` | off | the title's constants heap read in place: less CPU, but on a 12 GB card the GPU then waits (slower overall) |
+| `VICTORY_SPARE_SCALE` | off | `--set VICTORY_SPARE_SCALE=1`: below 85% use and without memory pressure, cap empty texture blocks at 1/32 of the DXGI budget in whole 64 MiB blocks, with floors for the ripe target and eight staging blocks (up to 64); `0` keeps the old limit |
 | `VICTORY_FRAME_INTERVAL_MS` | off | experimental: the title's own 30 fps setting patched to a higher rate |
 | `VICTORY_BVH_BUILDER` | off | the title's ray tracing (slow, broken) |
 
@@ -163,13 +165,13 @@ checks the asset policy.
 A tree of other people's work with more on top; the history is kept, and commits taken from elsewhere name the
 commit and its author.
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors: the loader, the runtime
+- **[Defeatv2-Hazard](https://github.com/Marvisak/Defeatv2-Hazard)** by Marvisak and its contributors: the loader, the runtime
   services, the Direct3D 12 back end and the shader recompiler.
 - **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** and the people whose pull requests it carries.
 - **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**: the submission line, write
   guards, relay and much of the speed work this fork starts from.
 - **[codec-d/cool_fox](https://github.com/codec-d/cool_fox)**: the base this fork was taken from.
-- **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: native 1440p output, the FidelityFX path on Series X,
+- **[DexNom/Defeatv2-Hazard](https://github.com/DexNom/Defeatv2-Hazard)**: native 1440p output, the FidelityFX path on Series X,
   ray tracing fixes.
 - **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**: the light estimate, renderer
   ports (constants heap in place, heap records), texture upload order, the frame rate switch; ported commits name
@@ -183,5 +185,5 @@ commit and its author.
 
 ## License
 
-GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not covered is named in
+GPL-3.0-or-later, as Defeatv2-Hazard. See [LICENSE](LICENSE); the one file that is not covered is named in
 [docs/asset-policy.md](docs/asset-policy.md).

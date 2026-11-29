@@ -29,11 +29,15 @@ pub const SLOT_STRIDES: u8 = 255;
 /// Kept distinct from [`SLOT_STRIDES`] so the host binds the table without
 /// running the full bindless heap buffer sweep.
 pub const SLOT_TABLE_STRIDES: u8 = 252;
+/// Root SRV of guest buffer addresses by resource-heap slot. The first
+/// 64-bit entry holds the title slot count, followed by one address per
+/// title slot and a zero address for an out-of-range index.
+pub const SLOT_VIEW_ADDRESSES: u8 = 250;
 /// The bits of a [`SLOT_STRIDES`] dword that hold the stride.
 pub const VIEW_STRIDE_BITS: u32 = (1 << 30) - 1;
 /// In a [`SLOT_STRIDES`] dword: a typed buffer view of an integer format
 /// (`UINT` or `SINT`), whose 16-bit typed accesses (`_d16`) pass bits.
-/// (After Defeatv2-Hazard 4243a96a.)
+/// (After VIctory 4243a96a.)
 pub const VIEW_INTEGER: u32 = 1 << 31;
 /// With [`VIEW_INTEGER`]: a signed (`SINT`) format.
 pub const VIEW_SIGNED: u32 = 1 << 30;
@@ -73,6 +77,26 @@ pub const SAMPLED_MARKS: u32 = 1 << 17;
 /// Root UAV `u<SLOT_MEET>`: three dwords the face-relocation compute adds to,
 /// meetings, wait iterations and wait atomics. Ours, not the title's.
 pub const SLOT_MEET: u8 = 252;
+
+/// The root UAV `u<SLOT_PAIR_MISSES>` in [`ROOT_CBV_SPACE`]: where the two
+/// host waves of a console wave note a meeting that ran out (one half waited
+/// its bound for the other, `lower/pair.rs`). [`PAIR_MISS_ENTRIES`] pairs of
+/// dwords: a program's key ([`program_key`] of its container) at entry
+/// `key % PAIR_MISS_ENTRIES`, then the number of waves that ran out. The host
+/// reads it back and names the programs in its frame log.
+pub const SLOT_PAIR_MISSES: u8 = 250;
+/// Entries of the [`SLOT_PAIR_MISSES`] buffer (two dwords each).
+pub const PAIR_MISS_ENTRIES: u32 = 256;
+
+/// The 32-bit key a translated program notes in [`SLOT_PAIR_MISSES`] by: the
+/// FNV-1a hash of its container's bytes, which the host computes the same way
+/// for the containers it translates.
+pub fn program_key(container: &[u8]) -> u32 {
+    container
+        .iter()
+        .fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address
@@ -217,12 +241,12 @@ thread_local! {
 }
 
 /// Renderer port 5 (`VICTORY_PORT_CBV=1`; off by default): constant buffers are read as raw
-/// bytes, a table's through its fresh dynamic slot (on hosts without raw twins, the 1M-capped
-/// view heaps of NVIDIA), a root one as a root SRV, so the host can give the card the title's
-/// bytes where they are (16-byte aligned, which a constant buffer view cannot take) instead of
-/// a copy made at every submission. The host's views must follow (`crate::port_cbv` of the GPU
-/// side). Part of the translation: the shader cache keys on the switch. Ported from
-/// Defeat-Hazard v1.
+/// bytes, a table's through the raw twin of its slot ([`raw_views`]) or, on hosts without raw
+/// twins (the 1M-capped view heaps of NVIDIA), through its fresh dynamic slot, a root one as a
+/// root SRV, so the host can give the card the title's bytes where they are (16-byte aligned,
+/// which a constant buffer view cannot take) instead of a copy made at every submission. The
+/// host's views must follow (`crate::port_cbv` of the GPU side). Part of the translation: the
+/// shader cache keys on the switch.
 pub fn constants_raw() -> bool {
     #[cfg(test)]
     if let Some(on) = CONSTANTS_RAW_HERE.get() {
@@ -620,7 +644,7 @@ impl Shader {
         }
         // Unordered views outside pixel and compute programs (memory by
         // address), as DXC counts them: ranges declared below, not views
-        // picked from the heap (Defeatv2-Hazard a1a2077a).
+        // picked from the heap (VIctory a1a2077a).
         let compute = self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none();
         if !self.root_uavs.is_empty() && !self.pixel && !compute {
             self.flags |= flags::UAVS_EVERY_STAGE;
@@ -934,6 +958,7 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
+        self.m.single_latches();
         let bitcode = self.m.write();
         super::bitcode::census::note(&self.m, &bitcode);
         let mut dxil = Vec::with_capacity(24 + bitcode.len());

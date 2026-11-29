@@ -147,7 +147,7 @@ $settings = @{
     VICTORY_HEAP_SYNC_AT_SUBMIT = '1'
     # Light without the title's ray tracing: an estimate of indirect light (not of reflections, as VIctory-NVIDIA's
     # play: VICTORY_AMBIENT_SPECULAR painted whole vehicles green or purple; F1 REFLECTION ESTIMATE turns it on)
-    VICTORY_AMBIENT = '0.8'; VICTORY_AMBIENT_AIR = '1.5'
+    VICTORY_AMBIENT = '0.8'; VICTORY_AMBIENT_AIR = '1'
     # Ray walks over structures the title never built miss (no purple light on plants); NaN or infinite colours
     # are written as 0 (no black patches in bloom and DLSS's history). Both change the shaders: -Preload.
     VICTORY_BVH_MISS = '1'; VICTORY_NAN_SCRUB = '1'

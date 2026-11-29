@@ -2,9 +2,9 @@
 > description of upstream, the commands and the debugging switches. What it says of
 > speed and state is of that fork and another PC; this fork: [README](../README.md).
 
-# VIctory fork (work in progress)
+# Defeatv2-Hazard fork (work in progress)
 
-A work-in-progress fork of [VIctory](https://github.com/Marvisak/VIctory), a
+A work-in-progress fork of [Defeatv2-Hazard](https://github.com/Marvisak/Defeatv2-Hazard), a
 compatibility layer that runs an Xbox Series title natively on Windows from
 files the user supplies. This fork follows upstream
 `main` and adds fixes aimed at one goal: getting the game's world to render
@@ -16,18 +16,18 @@ developer or publisher.
 
 ## Credits
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
+- **[Defeatv2-Hazard](https://github.com/Marvisak/Defeatv2-Hazard)** by Marvisak and its
   contributors is the base of everything here: the loader, the runtime
   services, the Direct3D 12 back end and the shader recompiler. Licensed
   GPL-3.0-or-later; so is this fork. Upstream's history is kept intact below
   the single commit that carries this fork's changes.
 - **[XCL](https://github.com/ivall/xcl)** by ivall and its contributors
   (GPL-2.0-only) was used as a reference for how the same title behaves under
-  another layer. Fixes inspired by it were written anew in VIctory's code.
+  another layer. Fixes inspired by it were written anew in Defeatv2-Hazard's code.
 - The guard over every view of a memory page is code by **myokex**
   ([victory-amd](https://github.com/myokex/victory-amd), commit `c6dc4d8`), which
   adapts pull request #115 here by Spexivus, its correction by joroyt and a part of
-  VIctory #1122 by tightfall. The read-beside fix for kernel reads into title
+  Defeatv2-Hazard #1122 by tightfall. The read-beside fix for kernel reads into title
   memory is by **Joshua Odom** (commit `10ea38e` of the same fork family). Both
   are carried here unchanged apart from one merge conflict.
 - This fork's changes were developed with [Claude Code](https://claude.com/claude-code).
@@ -155,17 +155,17 @@ described in a comment where it is read.
 - A few style lints are switched off for this fork in the workspace `Cargo.toml` until the newer code is tidied.
 - Many changes here are specific to this title and this GPU, and some are marked `shortcut:` in the code where they approximate what the console does.
 
-Everything below this line is upstream VIctory's own README, unchanged; its
+Everything below this line is upstream Defeatv2-Hazard's own README, unchanged; its
 status section describes upstream, not this fork.
 
 ---
 
-# VIctory
+# Defeatv2-Hazard
 
 Runs the title (Xbox Series X|S) natively on Windows, from files
 the user supplies.
 
-The title's x86-64 code runs unchanged inside our process; VIctory supplies
+The title's x86-64 code runs unchanged inside our process; Defeatv2-Hazard supplies
 the platform underneath it and converts the title's data, ahead of time where
 it can (shaders and pipelines too, see Getting started) and on first use
 otherwise. See [docs/architecture.md](architecture.md).
@@ -229,14 +229,14 @@ the Windows paging file size, then retry.
 cargo xtask install-hooks                # asset-policy check on every commit
 copy victory.example.toml victory.toml   # then set your paths (outside the repo)
 cargo test --workspace                   # needs no game data
-cargo run -p victory -- config           # check your paths
+cargo run -p defeatv2 -- config           # check your paths
 ```
 
 Run the title:
 
 ```powershell
-cargo build --release -p victory
-target\release\victory.exe run <game dir>\<the title's exe> --execute
+cargo build --release -p defeatv2
+target\release\defeatv2.exe run <game dir>\<the title's exe> --execute
 ```
 
 The window caption shows the framerate. Saves, settings and `crashes.log`
@@ -288,7 +288,7 @@ or a current Windows SDK. Set its path for the test session:
 
 ```powershell
 $env:VICTORY_DXIL = 'C:\tools\dxc\bin\x64\dxil.dll'
-cargo test -p victory-shader --lib --locked -- --test-threads=1
+cargo test -p defeatv2-shader --lib --locked -- --test-threads=1
 ```
 
 Without this override, the validator loader selects the newest installed
@@ -301,7 +301,7 @@ the translated shaders do not require it at runtime.
 A release build has no debugging aids. Build them in with
 
 ```powershell
-cargo build --profile diag -p victory --features diagnostics   # target\diag\victory.exe
+cargo build --profile diag -p defeatv2 --features diagnostics   # target\diag\defeatv2.exe
 ```
 
 The on/off switches below (`...=1`) are off when unset or set to `0`.
@@ -313,9 +313,11 @@ The on/off switches below (`...=1`) are off when unset or set to `0`.
 | `VICTORY_WATCH=<rva>,...` | logs a title u32 when it changes |
 | `VICTORY_POKE=<rva>:<byte>,...` | writes a title byte twice a second (a hang watchdog's tick, say) |
 | `VICTORY_KEYS=30:Enter,35:X` | presses keys at those seconds, focus or not |
+| `VICTORY_KEYS_FROM=world` | `VICTORY_KEYS` counts from the world's first frame (500 draws or more), so a route starts at the same place whatever loading took; `VICTORY_KEYS_FILE` is not held back |
 | `VICTORY_CRASH_SAVE=<rva>:<len>,...` | saves title memory to the cache folder on a crash |
 | `VICTORY_CAPTURE=<dir>` | saves presented frames (powers of two, or `VICTORY_CAPTURE_FRAMES=<list>`) |
-| `VICTORY_DUMP_TARGETS=1` | with the two above, saves every render target of those frames |
+| `VICTORY_CAPTURE_ON_REQUEST=1` | create an empty `next-frame.request` in the capture directory to record one upcoming frame, including its operations and any enabled target dumps |
+| `VICTORY_DUMP_TARGETS=1` | saves the render targets of selected frames in the capture directory |
 | `VICTORY_D3D12_DEBUG=1` | host debug layer |
 | `VICTORY_D3D12_GBV=1` | with the above, GPU-based validation (bad descriptor use reported, not faulted; slow) |
 | `VICTORY_D3D12_DRED=1` | on a GPU failure, the allocation hit and the commands in flight |

@@ -184,7 +184,9 @@ dependencies = [
  "defeatv2-pe",
  "defeatv2-shader",
  "memchr",
+ "tempfile",
  "walkdir",
+ "windows-sys",
 ]
 
 [[package]]
@@ -207,7 +209,13 @@ version = "0.1.0"
 name = "defeatv2-game"
 version = "0.1.0"
 dependencies = [
+ "defeatv2-core",
+ "defeatv2-formats",
+ "defeatv2-loader",
  "memchr",
+ "thiserror",
+ "tracing",
+ "windows-sys",
  "zlib-rs",
 ]
 
@@ -231,6 +239,7 @@ dependencies = [
 name = "defeatv2-hle"
 version = "0.1.0"
 dependencies = [
+ "defeatv2-core",
  "defeatv2-formats",
  "defeatv2-gpu",
  "defeatv2-loader",
