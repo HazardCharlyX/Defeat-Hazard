@@ -1405,12 +1405,35 @@ pub(crate) fn read_from(layout: &defeat_formats::texture::Layout, first: u32) ->
     if layout.bytes_from(first) < layout.size { first } else { 0 }
 }
 
+/// The widest side from which a texture's host copy leaves its largest
+/// level out (`DEFEAT_TEXTURE_DROP_MIN=<pixels>`, 512 at least; unset or 0:
+/// none, as before; docs/experimentos.md): such a copy begins at level 1,
+/// a quarter of the bytes, and every view of level 0 shows level 1 in its
+/// place ([`base_level`], `descriptor/host.rs` `from_base`). At 720p (Series
+/// S) a 2048-wide level is seldom what a pixel reads. Costs sharpness close
+/// up, and a shader that reads texels by their coordinates sees a texture
+/// half as wide.
+#[cfg(windows)]
+fn drop_min() -> u64 {
+    static MIN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::env::var("DEFEAT_TEXTURE_DROP_MIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&px| px > 0)
+            .map_or(0, |px| px.max(512))
+    })
+}
+
 /// The level a host copy begins at for views that start at `first`: one the
 /// host can have as a texture's level 0 ([`read_from`]; block-compressed
-/// formats in whole blocks).
+/// formats in whole blocks). With [`drop_min`], never level 0 for a
+/// texture that wide or high.
 #[cfg(windows)]
 fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
     const TEXTURE_2D: u32 = 3;
+    let min = drop_min();
+    let first = if min > 0 && first == 0 && desc.width.max(u64::from(desc.height)) >= min { 1 } else { first };
     if first == 0
         || !fills(desc)
         || desc.dimension != TEXTURE_2D
