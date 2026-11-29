@@ -59,6 +59,17 @@ Tandas (cada una 3 partidas; se compara la mediana con la base, 21,3 fps; si una
 
 **Tanda C** (`texturas88`) descartada tal cual: las texturas ocupan menos pero el hueco se queda en bloques de 64 MB del pool a medio usar, y la VRAM no baja. Pendiente: arreglar el pool (bloques más pequeños o compactar).
 
+## Objetivo: 30 fps estables en Series X y que carguen las texturas
+
+Con la tanda B, Series X 2K hace 26,7 fps de media pero 30,7 en la segunda mitad: lo que falta está sobre todo en la primera mitad, mientras se cargan zonas y la VRAM se llena (9,8 GB de ~9 GB de presupuesto, con hasta 2 GB de huecos dentro de bloques de 64 MB del pool). Para 30 fps estables hace falta bajar de 37 ms a 33 ms el frame típico y que la VRAM no pase del presupuesto.
+
+| Tanda | `-More` (sobre B, Series X 2K, sin generación de frames) | Qué se busca |
+|---|---|---|
+| D `mitad` | `"DEFEAT_TEXTURE_DROP_MIN=2048 DEFEAT_POOL_PACK=1"` | Texturas grandes a un cuarto de bytes: más texturas caben, menos subidas, la VRAM baja del presupuesto. Riesgo: texturas grandes algo menos nítidas de cerca |
+| D2 `mitad1024` | `"DEFEAT_TEXTURE_DROP_MIN=1024 DEFEAT_POOL_PACK=1"` | Solo si D no basta para bajar del presupuesto |
+
+Siguiente código si aún falta: para la CPU, portar `LAZY_NARROW` (−5,5 ms de planificación medidos por ellos); para la VRAM, compactar el pool (mover las texturas vivas de los bloques casi vacíos para devolverlos a Windows).
+
 ## Descartados, y por qué
 
 | Experimento | Motivo |
@@ -101,4 +112,5 @@ Tandas (cada una 3 partidas; se compara la mediana con la base, 21,3 fps; si una
 | run_1_seriesS_pack | 32,0 | 24,2 / 38,7 | 31 ms | 42 ms | Series S + `pack`. VRAM en uso 8,8 GB (9,0 sin pack) pero los huecos siguen en 1,6-2,0 GB: las texturas vivas de cada bloque son las que se usan cada frame y no se expulsan. Las texturas esperan porque la admisión queda justo por encima de su línea (8.157 frente a 8.145 MB) con ~4 GB que no son texturas + 1 GB de reservas |
 | run_1_seriesS_room96 | — | — | 43 ms | 62 ms | Solo ~1 minuto de juego (primera cinemática), no comparable. Series S + `pack` + línea de texturas al 96 %: texturas 4,7 GB (3,2 con la línea por defecto), "carga todo", pero algunas esperan cientos o miles de frames porque la admisión sigue en "no room" por las reservas (render targets ~740 MB, buffers ~270 MB, margen de caras 256 MB). Móvil de Lucia en negro |
 | run_movil_showafter0 | 23,9 | 26,3 / 23,2 | 42 ms | 59 ms | Series S + pack + `SHOW_AFTER=0`, hasta la cárcel. El móvil sigue negro: no es `SHOW_AFTER`. En la cinemática del bar se pierden 2.000-2.700 draws por frame por falta de pipeline (270-550 jugando) y el juego llama a 0x1c8 (pipelines gráficas deserializadas, sin implementar) más de 16.000 veces. Recuento de VRAM al final: texturas 5,2 GB en bloques (4,8 usados), render targets/depth/twins 1,35 GB, copias de memoria del juego 1,6 GB, resto 0,9 GB. El presupuesto de Windows bajó a 8,5-8,8 GB y la tarjeta subió a ~20 ms |
+| run_mitad (tanda D) | 14,9 (mediana de las líneas de 5 s) | ~20 / 12-17 | 56-87 ms | — | Series X, DLSS Equilibrado, `DROP_MIN=2048` + `pack`. Limita la tarjeta (22-46 ms, 95-100 % ocupada): VRAM 9,5-9,7 GB de un presupuesto de solo 8,6 GB (antes 8,9-9,1). Las texturas llenan igual su línea (4,9 GB, 15.000-17.000 esperando): con texturas más pequeñas entran más, no baja la VRAM. Render targets/depth/twins 2,1 GB (1,35-1,6 antes), copias de memoria 1,5 GB, resto 1,07 GB. Aunque la tarjeta va un 12 % por encima del presupuesto, el pool de texturas no baja nada: la expulsión no se registraba (línea nueva "slot eviction" en el log). **Descartado tal cual** |
 | run_larga_B | (18,5 reales) | 21,3 / 15,8 | 57 ms | 64 ms | Series S, ~20 min, **con generación de frames activada** (33,2 fps contados): no comparable. VRAM 10,1 GB de 8,8: texturas en bloques 5,7 GB (2,3-5,4 usados: hasta 3,4 GB de huecos sin `pack`), render targets/depth/twins 1,6 GB, copias de memoria 1,6 GB, resto 1,2 GB |

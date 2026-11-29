@@ -10829,6 +10829,26 @@ impl Meter {
                         mb(tiles),
                         mb(used.saturating_sub(counted)),
                     );
+                    // What the slot eviction (`DEFEAT_SLOT_EVICT=1`) did:
+                    // whether it is letting go now, what it found idle and
+                    // what it could not take, since the start.
+                    let e = |i: usize| crate::resource::SLOT_EVICT[i].load(Ordering::Relaxed);
+                    let s = |i: usize| crate::resource::SLOT_STATE[i].load(Ordering::Relaxed);
+                    tracing::info!(
+                        "slot eviction: {} now; last look: {} idle-looking textures, {} kept (a draw showed them), {} not \
+                         takeable (picked by index or dynamic slots); since the start {} let go ({} MB), {} slots reset, {} \
+                         made again ({} within 2 s), {} used meanwhile",
+                        if s(0) != 0 { "letting go" } else { "idle" },
+                        s(3),
+                        s(1),
+                        s(2),
+                        e(0),
+                        mb(e(1)),
+                        e(2),
+                        e(3),
+                        e(4),
+                        e(6),
+                    );
                 }
                 let first_full = crate::draw::HEAP_TEXTURES_FIRST_FULL.swap(0, Ordering::Relaxed);
                 let [allow, explicit, no_memory, allowance_off, filled, whole] =
