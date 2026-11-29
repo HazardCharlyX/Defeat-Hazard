@@ -160,7 +160,7 @@ const DLSS_MODES: [&str; 6] = ["off", "dlaa", "quality", "balanced", "performanc
 /// Only the game's 720 and DLAA's 1080: at 1113x626 (Balanced) the picture flickered all the
 /// time, and 540 is smaller still (RTX 3080, 2026-11-28). Those saved, or a Balanced or
 /// Performance or Ultra Performance (360) mode, start at 720 with DLSS Quality.
-const S_SIZES: [(&str, &str); 2] = [("1080", "dlaa"), ("720", "quality")];
+const S_SIZES: [(&str, &str); 1] = [("720", "quality")];
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct Play {
@@ -1202,9 +1202,11 @@ mod tests {
             assert_eq!(get(&s, "VICTORY_MENU_DLSS").as_deref(), Some("quality"), "{more}");
             assert_eq!(get(&s, "VICTORY_FSR_PATH"), None);
         }
-        // DLAA is 1080
-        let (s, _) = settings(&options(), &s_menu("VICTORY_MENU_DLSS=dlaa\r\n"), Some(Path::new("x")));
-        assert_eq!((get(&s, "VICTORY_DLSS_MODE").as_deref(), get(&s, "VICTORY_MENU_S_RES").as_deref()), (Some("dlaa"), Some("1080")));
+        // DLAA (1080) stops the game on Series S: 720 with DLSS Quality
+        for more in ["VICTORY_MENU_DLSS=dlaa\r\n", "VICTORY_MENU_DLSS=dlaa\r\nVICTORY_MENU_S_RES=1080\r\n"] {
+            let (s, _) = settings(&options(), &s_menu(more), Some(Path::new("x")));
+            assert_eq!((get(&s, "VICTORY_DLSS_MODE").as_deref(), get(&s, "VICTORY_MENU_S_RES").as_deref()), (Some("quality"), Some("720")), "{more}");
+        }
         // without DLSS (off, or no NVIDIA files): the game's 720, never the title's FidelityFX path
         for (more, dir) in [("VICTORY_MENU_DLSS=off\r\nVICTORY_MENU_S_RES=540\r\n", Some(Path::new("x"))), ("VICTORY_MENU_S_RES=540\r\n", None)] {
             let (s, _) = settings(&options(), &s_menu(more), dir);

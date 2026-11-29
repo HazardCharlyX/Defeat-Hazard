@@ -105,7 +105,7 @@ if ($menu['VICTORY_MENU_DLSS'] -in 'off', 'dlaa', 'quality', 'balanced', 'perfor
 # picked there put DLSS back to Quality while Balanced looked chosen (2026-11-28). Only 1080 (DLAA) and the game's
 # 720 (Quality): at 1113x626 (Balanced) the picture flickered all the time and the card took 28 to 33 ms a frame
 # against some 17 at 720 (RTX 3080, 2026-11-28); Balanced or Performance on Series S start at 720 with Quality.
-$sSizes = [ordered]@{ '1080' = 'dlaa'; '720' = 'quality' }
+$sSizes = [ordered]@{ '720' = 'quality' }
 $sRes = [string]$menu['VICTORY_MENU_S_RES']
 if (-not $sSizes.Contains($sRes)) { $sRes = @($sSizes.Keys | Where-Object { $sSizes[$_] -eq $Dlss }) + '720' | Select-Object -First 1 }
 if ($SeriesS -and $Dlss -ne 'off') { $Dlss = $sSizes[$sRes] }
