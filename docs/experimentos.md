@@ -1,7 +1,7 @@
 # Experimentos de rendimiento (Series X, 2560x1440, DLSS Calidad, sin generación de frames)
 
 Método: 3 partidas hasta la segunda cinemática de la cárcel sin el experimento (`run_1_base`, `run_2_base`, `run_3_base`) y 3 con él
-(`run_1_<nombre>`…). Mismo tramo, Wallpaper Engine cerrado. Todos los experimentos van detrás de un
+(`run_1_<nombre>`…). Mismo tramo, Wallpaper Engine cerrado, **PC recién reiniciado antes de cada partida** (sin reiniciar, la run 1 dio 17 fps; reiniciando, la run 2 dio 23). Todos los experimentos van detrás de un
 interruptor, apagados por defecto: una sola compilación sirve para todas las partidas.
 
 ## Lista, de más a menos prometedor
@@ -45,5 +45,5 @@ interruptor, apagados por defecto: una sola compilación sirve para todas las pa
 | Partida | fps media | 1ª / 2ª mitad | Frame típico | p95 | Notas |
 |---|---|---|---|---|---|
 | run_1_base | 17,0 | 17,0 / 16,3 | 61 ms | 70 ms | VRAM llena al minuto (9,6 GB usados de 8,9 GB de presupuesto); tarjeta hasta 50 ms por frame; 12 % de draws perdidos |
-| run_2_base | | | | | |
+| run_2_base | 23,0 | 20,9 / 24,4 | 42 ms | 54 ms | Tras reiniciar el PC. Misma VRAM llena (9,6 GB de 9,0) pero tarjeta a 10,5 ms de media (22,4 en la run 1) |
 | run_3_base | | | | | |
