@@ -336,6 +336,18 @@ try {
         $writer.WriteLine("# $said"); Write-Host $said -ForegroundColor Yellow
         if ($PreloadOnly) { return }
     }
+    # DEFEAT_SIDE_METERS=1: beside the game, how busy the card really is (nvidia-smi, every 0.5 s: the log's
+    # "on the GPU" is the CPU waiting for the card, not the card's work) and whether Windows pages from disk
+    # (typeperf, every second). CSVs next to the log, copied as last-run-gpu.csv and last-run-ram.csv.
+    $meters = @()
+    if ($settings['DEFEAT_SIDE_METERS'] -eq '1') {
+        $gpuCsv = [IO.Path]::ChangeExtension($log, '.gpu.csv'); $ramCsv = [IO.Path]::ChangeExtension($log, '.ram.csv')
+        if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+            $meters += Start-Process nvidia-smi -ArgumentList '--query-gpu=timestamp,utilization.gpu,utilization.memory,clocks.gr,power.draw,memory.used,pstate', '--format=csv', '-lms', '500' -RedirectStandardOutput $gpuCsv -WindowStyle Hidden -PassThru
+        }
+        $meters += Start-Process typeperf -ArgumentList '"\Memory\Pages Input/sec"', '"\Memory\Available MBytes"', '"\Processor(_Total)\% Processor Time"', '-si', '1', '-f', 'CSV', '-y', '-o', "`"$ramCsv`"" -WindowStyle Hidden -PassThru
+        Write-Host "Medidores: $gpuCsv y $ramCsv" -ForegroundColor Yellow
+    }
     & $defeat run $Exe --console $console --execute 2>&1 | ForEach-Object {
         $line = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
         $writer.WriteLine(($line -replace '\x1b\[[0-9;]*m', ''))
@@ -345,4 +357,11 @@ try {
     Pop-Location
     $writer.Dispose()
     Copy-Item -LiteralPath $log -Destination $last -Force
+    foreach ($m in $meters) { if ($m -and -not $m.HasExited) { Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue } }
+    if ($meters) {
+        Start-Sleep -Milliseconds 500
+        foreach ($pair in @(@($gpuCsv, 'last-run-gpu.csv'), @($ramCsv, 'last-run-ram.csv'))) {
+            if (Test-Path -LiteralPath $pair[0]) { Copy-Item -LiteralPath $pair[0] -Destination (Join-Path $lastDir $pair[1]) -Force }
+        }
+    }
 }

@@ -30,6 +30,7 @@ interruptor, apagados por defecto: una sola compilación sirve para todas las pa
 | 20 | `offline` | `DEFEAT_OFF_LINE=1` (con `split`) | VIctory-NVIDIA 680586d2 + 5b091e7c (Biskwit), portado | Los huecos de descriptores que rellenan los pasos hechos en la tarjeta (~11.000 por frame) los escribe el hilo `defeat-send` en vez del hilo que prepara. Ellos: ~1,7 ms menos por frame (i9-12900K + RTX 4090). Sin `split` no hace nada |
 | 21 | `insertq` | `DEFEAT_PATCH_INSERTQ=1` | Propio (Defeat-Recomp, fase 1) | El `insertq` del juego que provoca casi todas las ~2.200 excepciones por segundo se cambia la primera vez por un salto a código equivalente con registros normales (BMI2) |
 | 22 | `largos` | `DEFEAT_LONG_FRAMES=100` | Idea de Zetsukae/Northstar 2ec4d36 | Solo medición: cada frame de más de 100 ms sale en el log ("long frame", con el segundo). Allí los tirones coincidían con Windows leyendo páginas del disco (falta de RAM) |
+| 23 | `medidores` | `DEFEAT_SIDE_METERS=1` | Propio | Solo medición, en el lanzador: `nvidia-smi` cada 0,5 s (uso real de la tarjeta, reloj, consumo) y `typeperf` cada segundo (páginas leídas del disco, RAM libre, CPU) junto al log: `last-run-gpu.csv` y `last-run-ram.csv` |
 | — | `portguard` | `DEFEAT_PORT_GUARD=1` | Peppacodes (sin portar) | −3/4 ms medidos allí, pero cambia el candado central de la vigilancia de memoria en todo `watch.rs`, que difiere mucho del nuestro. Se porta solo si las tandas de CPU dan resultado. |
 
 ## Predicción y tandas (con 4 bases y 3 partidas de residencia)
@@ -85,6 +86,18 @@ Siguiente código si aún falta: para la CPU, portar `LAZY_NARROW` (−5,5 ms de
 - **Después del envío** (siempre en el log): el hilo de envío gastaba 8-14 ms por frame "after the sending" sin esperar a la tarjeta (sus esperas salen a 0). La línea nueva "after the sending, per frame" lo parte en: tamaños pedidos, espera del candado de la línea, trabajo bajo él, publicar y despertar al relevo, asentar, soltar el candado del envío y el aterrizaje.
 - **Refrescos por copia** (`DEFEAT_REFRESH_TOP=1`, cuesta algo de CPU): cada frame se miran unas 6.000 copias de memoria del juego y el 80 % no tiene nada nuevo (5 ms del hilo de envío). La línea "refreshes per frame by copy" da las 15 más miradas, con su tamaño, clase de memoria y si viven en la tarjeta. Son las candidatas a dejar en su sitio (enfoque 1): sin copia no hay nada que mirar.
 - **Pasadas caras de la tarjeta** (enfoque 2): hoy la tarjeta tarda 6,7-9 ms de 37-49 ms por frame en Series X, así que recortar pasadas de GPU apenas sube los fps hasta que baje la CPU. Se deja para después.
+
+### Ojo: "on the GPU" no es el tiempo de la tarjeta (30-11-2026, tras la tanda F)
+
+El número "N on the GPU" de la línea de fps (y la columna "tarjeta" de los resultados de arriba) es lo que el hilo
+que envía pasa **esperando** a la tarjeta (`SUBMISSION_US[1]`), no lo que la tarjeta trabaja. En la tanda F casi todo
+es la espera por **"lists in the air"**: el tope de 256 listas en vuelo (`DEFEAT_LATE_WAIT_LISTS`) se alcanza 1-3
+veces por frame y cada vez el hilo espera a que la tarjeta baje de 256 (11,3 ms por frame de mediana; 8,0 en
+`propias`, 9,8 en la base). Con unas 190-220 listas por frame, son poco más de un frame por delante. El reloj de la
+tarjeta dice que tiene algo nuestro en cola el ~97 % del tiempo. O sea: al preparar 3,3 ms más rápido, la CPU llega
+antes al tope y espera más; **lo que frena ahora es la tarjeta**, o porque trabaja de verdad ~45 ms por frame o
+porque se queda parada dentro de la cola esperando señales (17-18 por frame puestas detrás de los vuelos, 7-8
+esperas de valores de memoria). Cuadra con que Series S a 720 dé +50 % de fps. `medidores` dice cuál de las dos es.
 
 ## Descartados, y por qué
 
