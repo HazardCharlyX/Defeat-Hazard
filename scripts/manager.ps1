@@ -34,7 +34,7 @@ $experiments = [ordered]@{
     propias  = @{ Name = 'Texturas fuera del pool'; Switches = 'DEFEAT_POOL_MOST_KB=1024'; Text = 'Las texturas grandes van aparte: la VRAM que se suelta vuelve a Windows. Medido: tarjeta de 9,0 a 6,7 ms por frame.' }
     askfirst = @{ Name = 'Write watch adelantado'; Switches = 'DEFEAT_ASK_FIRST=1'; Text = 'La consulta de memoria cambiada empieza en otro hilo (unos 3 ms de CPU por frame). Sin probar.' }
     split    = @{ Name = 'Envío en dos hilos'; Switches = 'DEFEAT_SUBMIT_SPLIT=1'; Text = 'Prepara un envío a la tarjeta mientras se manda el anterior. Sin probar: si algo parpadea, es este.' }
-    clases   = @{ Name = 'Copia de vuelta por clases'; Switches = 'DEFEAT_UNIFIED_BACK=wc,coherent,cpu-only,unknown DEFEAT_WC_PIECES=2 DEFEAT_WC_NO_BACK_PC=1 DEFEAT_WC_NO_BACK_MIN_BYTES=1024'; Text = 'Solo copia al PC lo que la GPU escribe en memoria que el juego lee. Sin probar (en VIctory-NVIDIA: +1 fps).' }
+    clases   = @{ Name = 'Copia de vuelta por clases'; Switches = 'DEFEAT_UNIFIED_BACK=wc,coherent,cpu-only,unknown DEFEAT_WC_PIECES=2 DEFEAT_WC_NO_BACK_PC=1 DEFEAT_WC_NO_BACK_MIN_BYTES=1024'; Text = 'NO USAR: rompe las caras (tanda E). Solo copia al PC lo que la GPU escribe en memoria que el juego lee.' }
     hash64   = @{ Name = 'Texturas revisadas cada 64 frames'; Switches = 'DEFEAT_TEXTURE_HASH_EVERY=64'; Text = 'Las texturas que nadie ha tocado se comprueban cada 64 frames, no cada 8. En otra versión: refrescos de texturas de 18,5 a 4,6 ms por frame.' }
     offline  = @{ Name = 'Huecos en el hilo de envío'; Switches = 'DEFEAT_OFF_LINE=1'; Text = 'Con el envío en dos hilos, el hilo que manda rellena los huecos de los pasos de la tarjeta (unas 11.000 por frame). Solo hace algo junto a "Envío en dos hilos".' }
     insertq  = @{ Name = 'Parche de insertq'; Switches = 'DEFEAT_PATCH_INSERTQ=1'; Text = 'La instrucción de consola que salta unas 2.200 veces por segundo se cambia por un salto a código equivalente, en vez de emularla cada vez.' }
@@ -64,9 +64,9 @@ $presets = [ordered]@{
     fluidez = @{ Title = 'Fluidez visual'; Badge = 'FRAME GEN'; Icon = [string][char]0x224B
         Text = 'Series S con generación de frames 2x: más imágenes por segundo, pero más latencia y VRAM.'
         Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '2'; Fps = '1000'; Exp = @('propias') }
-    pruebas = @{ Title = 'Pruebas (tanda E)'; Badge = 'EXPERIMENTAL'; Icon = [string][char]0x2697
-        Text = 'Recomendado con lo nuevo de CPU: envío en dos hilos, write watch adelantado y copia por clases.'
-        Console = 'x'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias', 'askfirst', 'split', 'clases') }
+    pruebas = @{ Title = 'Pruebas (tanda F)'; Badge = 'EXPERIMENTAL'; Icon = [string][char]0x2697
+        Text = 'Recomendado con lo nuevo de CPU (tanda F): envío en dos hilos, write watch adelantado, texturas cada 64 frames, huecos en el hilo de envío y parche de insertq.'
+        Console = 'x'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias', 'askfirst', 'split', 'hash64', 'offline', 'insertq') }
 }
 
 # --- Archivos de ajustes: líneas NOMBRE=valor; se conservan las que no tocamos ----------------------------------

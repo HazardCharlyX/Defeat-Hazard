@@ -43,7 +43,7 @@ que trae Windows; ni el `.exe` ni su icono se suben a git). En **Inicio** se eli
 | Mejores gráficos | Series X a 1440 con DLAA |
 | Poca VRAM (8 GB) | Series S con texturas grandes a la mitad y pool compacto (RTX 4060, 5060...) |
 | Fluidez visual | Series S con generación de frames 2x |
-| Pruebas (tanda E) | Recomendado más los experimentos nuevos de CPU |
+| Pruebas (tanda F) | Recomendado más los experimentos nuevos de CPU que no rompen nada |
 | Propuesta de Claude | Sale la primera si existe `defeat-claude.txt` (git no lo sigue): lo que Claude propone probar en la siguiente partida, con el nombre del log ya puesto |
 
 | Página / botón | Qué hace |
