@@ -86,4 +86,5 @@ Thumbs.db
 /amd-sdk/
 # What the F1 menu saved
 /defeat-settings.txt
+/defeat-manager.txt
 /defeat-settings.*.txt

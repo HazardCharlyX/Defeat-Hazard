@@ -29,9 +29,23 @@ Set-Content -Path defeat.toml -Encoding ascii -Value "[paths]`ngame_dir = 'D:\RU
 - `-Preload` traduce todos los shaders antes de jugar (5 a 20 minutos según el procesador). Hace falta
   la primera vez y después de cada actualización que cambie el traductor.
 
+## Gestor (Defeat-Hazard Manager)
+
+Doble clic en **`Defeat-Hazard-Manager.cmd`** abre una ventana desde la que se hace todo:
+
+| Pestaña / botón | Qué hace |
+|---|---|
+| Juego | Elegir el `game_scarlett_master.exe` de tu copia (se guarda en `defeat.toml`) y la carpeta donde guardar los logs de las partidas |
+| Configuración | Perfil (Series X / S), resolución, DLSS, generación de frames, límite de fps, contador y pantalla completa (lo mismo que el menú F1, en `defeat-settings.txt`) |
+| Experimentos | Interruptores en prueba (`docs/experimentos.md`) y otros `DEFEAT_*` a mano (en `defeat-manager.txt`) |
+| Herramientas | Abrir o guardar el último log, descargar DLSS o FSR 3, instalar Direct3D 12 Agility (Windows 10) |
+| Compilar | `cargo build --release`, con la salida en la ventana |
+| Precargar shaders | La precarga con la configuración elegida, sin arrancar el juego |
+| Jugar | Arranca el juego con todo lo anterior, en su propia ventana |
+
 ## Jugar
 
-Doble clic en **`Defeat-Hazard.cmd`**. Antes, cierra fondos animados como Wallpaper Engine: le quitan
+Doble clic en **`Defeat-Hazard.cmd`** (o **Jugar** en el gestor). Antes, cierra fondos animados como Wallpaper Engine: le quitan
 memoria de vídeo al juego.
 
 Recomendado: **Series S, DLSS Calidad, sin generación de frames**.

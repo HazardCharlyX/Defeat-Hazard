@@ -50,6 +50,8 @@ param(
     # line without frame generation, 90 with it.
     [ValidateRange(0, 97)][int]$TextureRoom = 0,
     [switch]$Preload,
+    # Only the shader preload, with these settings, and no game (the manager's PRELOAD SHADERS).
+    [switch]$PreloadOnly,
     [switch]$Fast,
     [int]$Timeline = 0,
     [switch]$NoBuild,
@@ -92,7 +94,7 @@ if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) {
     Remove-Item -LiteralPath $from
 }
 # The F1 menu's PRELOAD SHADERS restarts this with DEFEAT_PRELOAD=1 (read before the switches are cleared).
-$preload = $Preload -or $env:DEFEAT_PRELOAD -eq '1'
+$preload = $Preload -or $PreloadOnly -or $env:DEFEAT_PRELOAD -eq '1'
 
 # Rust/Cargo on PATH even when started from Explorer.
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
@@ -330,8 +332,9 @@ try {
         Write-Host 'Precargando shaders antes de arrancar el juego. Tarda un rato (ver las lineas de abajo).' -ForegroundColor Yellow
         $began = Get-Date
         & $defeat preload ([IO.Path]::GetDirectoryName($Exe)) 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine("# preload: $line"); $line }
-        $said = 'Precarga terminada (codigo {0}) en {1:N1} min. Arrancando el juego.' -f $LASTEXITCODE, ((Get-Date) - $began).TotalMinutes
+        $said = 'Precarga terminada (codigo {0}) en {1:N1} min.{2}' -f $LASTEXITCODE, ((Get-Date) - $began).TotalMinutes, $(if ($PreloadOnly) { '' } else { ' Arrancando el juego.' })
         $writer.WriteLine("# $said"); Write-Host $said -ForegroundColor Yellow
+        if ($PreloadOnly) { return }
     }
     & $defeat run $Exe --console $console --execute 2>&1 | ForEach-Object {
         $line = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
