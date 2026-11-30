@@ -310,6 +310,13 @@ enum Command {
         #[arg(long, hide = true)]
         these: Option<String>,
     },
+    /// Only the precompiled pipelines' index (`DEFEAT_PRECOMPILED`): the native programs of
+    /// every shader in the title's folder by the first bytes of their code, without translating
+    /// anything (the preload builds it too). A minute or two.
+    PrecompiledIndex {
+        /// The title's folder (default: the configured game folder).
+        paths: Vec<PathBuf>,
+    },
     /// Preload: `shaders` and then `warm` over the title's folder, and the
     /// pipelines a run makes while it loads stored in the pipeline library
     /// the runs start with; what they say is shown as they go (the F1 menu's "PRELOAD SHADERS" has the
@@ -499,6 +506,7 @@ fn main() -> Result<()> {
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
         Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::PrecompiledIndex { paths } => translate::precompiled_index(paths),
         #[cfg(windows)]
         Command::Preload { paths, jobs } => {
             // The launcher and the F1 menu's restart pass it as a switch.

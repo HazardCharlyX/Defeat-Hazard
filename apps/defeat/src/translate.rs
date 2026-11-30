@@ -438,6 +438,43 @@ fn may_hold_shaders(path: &std::path::Path) -> bool {
     }
 }
 
+/// The precompiled pipelines' index alone ([`defeat_hle::modules::d3d12x::IndexBuild`]),
+/// without translating: from Whiplash-NVIDIA's `index_only`.
+pub fn precompiled_index(paths: Vec<PathBuf>) -> Result<()> {
+    let cfg = defeat_core::Config::load()?;
+    let paths = crate::default_paths(paths)?;
+    let dir = cfg.cache_subdir("precompiled")?;
+    let mut index = defeat_hle::modules::d3d12x::IndexBuild::new(dir.clone())?;
+    let started = std::time::Instant::now();
+    let mut seen = HashSet::new();
+    for root in &paths {
+        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
+            if !entry.file_type().is_file()
+                || !may_hold_shaders(entry.path())
+                || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE
+            {
+                continue;
+            }
+            let Ok(data) = std::fs::read(entry.path()) else { continue };
+            for source in sources(&data) {
+                let Some(bytes) = source.bytes() else { continue };
+                let hash = blake3::hash(&bytes);
+                if seen.insert(hash) {
+                    let _ = index.add(&bytes, &hash);
+                }
+            }
+        }
+    }
+    let heads = index.finish()?;
+    println!(
+        "{heads} native programs indexed from {} containers in {} ({:.0} s)",
+        seen.len(),
+        dir.display(),
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 /// Every shader found into the cache runs translate from.
 pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let cfg = defeat_core::Config::load()?;
@@ -449,6 +486,9 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let seen = Mutex::new(HashSet::new());
     let done = AtomicUsize::new(0);
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
+    // The precompiled pipelines' index (`defeat_gpu::precompiled`): each shader's native
+    // programs by the first bytes of their code, in the same walk.
+    let index = Mutex::new(defeat_hle::modules::d3d12x::IndexBuild::new(cfg.cache_subdir("precompiled")?)?);
     for root in &paths {
         for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
             if !entry.file_type().is_file()
@@ -471,6 +511,8 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                             if !lock(&seen).insert(hash) {
                                 continue;
                             }
+                            // Not a shader with native code (or not a container): nothing to index.
+                            let _ = lock(&index).add(&bytes, &hash);
                             match defeat_hle::modules::d3d12x::precompile(&bytes) {
                                 Ok(_) => {
                                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -488,6 +530,10 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                 }
             });
         }
+    }
+    match index.into_inner().unwrap_or_else(|e| e.into_inner()).finish() {
+        Ok(heads) => println!("{heads} native programs indexed for the precompiled pipelines"),
+        Err(e) => println!("precompiled pipelines' index not written: {e}"),
     }
     let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
     println!(

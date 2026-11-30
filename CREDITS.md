@@ -26,6 +26,8 @@ Partes del código vienen de forks y parches publicados bajo GPL-3.0:
 - **rorodev6** (victory-nvidia-megafork): `BVH_MISS` y `NAN_SCRUB`.
 - **ItsMK1** (VIctory-MnK-patches): ratón y teclado.
 - **Marvisak, desplmfao, avatarmanz, TaynanGT**: correcciones y mediciones citadas en el historial.
+- **Whiplash-NVIDIA** (equipo Whiplash; a su vez de gear-cgbj y LukeFarch): el índice y las pipelines precompiladas
+  (`precompiled.rs`, método 0x218) y los programas nativos guardados sin envoltorio.
 
 ## Lo propio de Defeat-Hazard
 

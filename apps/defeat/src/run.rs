@@ -229,6 +229,7 @@ pub fn run(
         cfg.cache_subdir("images")?
     };
     defeat_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    defeat_hle::modules::d3d12x::use_precompiled(cfg.cache_subdir("precompiled")?);
     let image = defeat_loader::load(&prepared, &images)?;
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the

@@ -399,6 +399,16 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
     E_NOTIMPL
 }
 
+/// Device method 0x218: with `DEFEAT_PRECOMPILED` asking for it, a compute pipeline from the
+/// title's own container ([`crate::precompiled`]); else as before.
+extern "system" fn precompiled_compute(this: This, desc: *const u8, iid: *const Iid, out: *mut This) -> HRESULT {
+    #[cfg(windows)]
+    if crate::precompiled::on(0x218) {
+        return crate::pipeline::create_precompiled_compute(this, desc, iid, out);
+    }
+    unknown_pipeline::<0x218>(this, desc, iid, out)
+}
+
 /// The host device's state: the console's device is removed when the host's is
 /// (upstream 13185f5: the default answer, E_NOTIMPL, reads as a lost device).
 extern "system" fn removed_reason(_: This) -> HRESULT {
@@ -452,7 +462,7 @@ static FUNCTIONS: Table<160> = {
     f[57] = unknown_pipeline::<0x1c8> as *const (); // 0x1c8
     f[61] = descriptor::create_sampler_x as *const (); // 0x1e8
     f[62] = pipeline::create_compute_x as *const (); // 0x1f0
-    f[67] = unknown_pipeline::<0x218> as *const (); // 0x218
+    f[67] = precompiled_compute as *const (); // 0x218
     f[69] = object::ignore as *const (); // 0x228 debug error filter
     f[70] = descriptor::create_placed_srv as *const (); // 0x230
     f[71] = descriptor::create_placed_uav as *const (); // 0x238

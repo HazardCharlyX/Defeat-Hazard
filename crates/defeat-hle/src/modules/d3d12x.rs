@@ -65,6 +65,10 @@ pub fn warm_shader(container: &[u8]) -> Result<bool, String> {
     }
 }
 
+/// The precompiled pipelines' index ([`defeat_gpu::precompiled`]): built by the preload, read
+/// at the start.
+pub use defeat_gpu::precompiled::{IndexBuild, use_precompiled};
+
 /// Keeps the host's translations of the title's shaders in `dir` (a
 /// folder of the cache) across runs, and its compiled pipelines beside it
 /// (`pipelines`).

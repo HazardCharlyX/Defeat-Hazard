@@ -327,6 +327,15 @@ Write-Host "Log: $log (copia en $last)" -ForegroundColor Yellow
 $ErrorActionPreference = 'Continue'
 Push-Location $repo   # defeat.toml is read from here
 try {
+    # DEFEAT_PRECOMPILED: the precompiled pipelines need their index (built by the preload too); once,
+    # if missing, on its own (~20 s, no translation).
+    if ($settings['DEFEAT_PRECOMPILED'] -and -not $preload) {
+        $cacheRoot = if ($env:DEFEAT_CACHE_DIR) { $env:DEFEAT_CACHE_DIR } else { Join-Path $env:LOCALAPPDATA 'defeat\cache' }
+        if (-not (Test-Path -LiteralPath (Join-Path $cacheRoot 'precompiled\index.txt'))) {
+            Write-Host 'Construyendo el indice de pipelines precompiladas (una vez, unos 20 s)...' -ForegroundColor Yellow
+            & $defeat precompiled-index ([IO.Path]::GetDirectoryName($Exe)) 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine("# index: $line"); $line }
+        }
+    }
     if ($preload) {
         # With this start's switches (the translations depend on them); its lines go to the log too.
         Write-Host 'Precargando shaders antes de arrancar el juego. Tarda un rato (ver las lineas de abajo).' -ForegroundColor Yellow
