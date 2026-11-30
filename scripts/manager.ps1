@@ -668,7 +668,7 @@ function Get-LaunchArgs([string[]]$flags) {
     $sw = Get-More
     # La versión con diagnóstico: con BUILD=diag en defeat-claude.txt y ese perfil elegido, o siempre que
     # haya interruptores que solo existen en ella (capturas, pilas, valores vigilados, perfiles).
-    $diagOnly = $sw -match 'DEFEAT_(WATCH|STACKS|CAPTURE|DUMP_TARGETS|PROFILE|TIMELINE)='
+    $diagOnly = $sw -match 'DEFEAT_(WATCH|STACKS|CAPTURE|DUMP_TARGETS|PROFILE|TIMELINE|DATA_BREAK)='
     if ($diagOnly -or ($script:preset -eq 'claude' -and [string]$presets['claude']['Build'] -eq 'diag')) { $a += @('-Build', 'diag') }
     if ($sw) { $a += @('-More', "`"$sw`"") }
     ($a -join ' ').Trim()
