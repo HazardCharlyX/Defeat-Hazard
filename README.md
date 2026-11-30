@@ -75,6 +75,10 @@ En el juego, **F1** abre el menú (los cambios se guardan solos en `defeat-setti
 | SERIES X / S PICTURE | Resolución. En Series S solo 1280x720 con DLSS Calidad: los tamaños menores parpadean y 1080 cuelga el juego |
 | DLSS MODEL | Modelo de DLSS (K recomendado) |
 
+**HDR** (experimento, en el gestor): con "Usar HDR" activado en Windows, el juego recibe el brillo de tu
+monitor y se ve en HDR10. Probado en Series S y en Series X a 4K. La primera vez el juego puede enseñar una
+pantalla de HDR que pide pulsar A.
+
 El resto de ajustes los fija el lanzador (`scripts/play-defeat.ps1`); para pruebas se puede cambiar
 cualquiera con `-More "DEFEAT_NOMBRE=valor"`.
 
