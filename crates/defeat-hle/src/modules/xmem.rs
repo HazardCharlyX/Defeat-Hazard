@@ -188,6 +188,11 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && asked & 0x400 != 0 {
         defeat_gpu::title_memory_write_combined(at as usize, size);
     }
+    // Every range's protection, for copying shader writes back by memory
+    // class (`DEFEAT_UNIFIED_BACK`, `defeat_gpu::shadow::mem_class`).
+    if !at.is_null() {
+        defeat_gpu::title_memory_protection(at as usize, size, asked);
+    }
     // (the game asks for its 32-bit heap with kind 0x42000,
     // without the 64 KiB page bits: not `placeholder` above, though the host
     // makes a placeholder of it all the same.)

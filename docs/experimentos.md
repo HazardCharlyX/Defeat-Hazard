@@ -25,6 +25,7 @@ interruptor, apagados por defecto: una sola compilación sirve para todas las pa
 | 15 | `propias` | `DEFEAT_POOL_MOST_KB=1024` | Propio | Las texturas de más de 1 MB no van a los bloques de 64 MB del pool sino a una asignación propia: al soltarlas, su memoria vuelve a Windows en el acto en vez de dejar un hueco. Coste: más asignaciones (algo de CPU al cargar zonas). |
 | 16 | `split` | `DEFEAT_SUBMIT_SPLIT=1` | VIctory-NVIDIA (Biskwit, portado vía foxhound) | El hilo que envía prepara el envío siguiente mientras un hilo aparte (`defeat-send`) graba lo que sube a las copias de la tarjeta, espera los registros de los heaps y manda las listas. Hoy ese hilo gasta 25,7 ms por frame. Ellos: frame de 53,1 a 50,5 ms (i9-12900K + RTX 4090, Series S). Log: "the sending thread's part of the preparing per frame" |
 | 17 | `askfirst` | `DEFEAT_ASK_FIRST=1` | Ya en la v3 (de VIctory-NVIDIA) | La consulta del write watch (3,4 ms por frame del hilo de envío) empieza en otro hilo a la vez que los primeros pasos del envío |
+| 18 | `clases` | `DEFEAT_UNIFIED_BACK=wc,coherent,cpu-only,unknown DEFEAT_WC_PIECES=2 DEFEAT_WC_NO_BACK_PC=1 DEFEAT_WC_NO_BACK_MIN_BYTES=1024` | VIctory-NVIDIA #3838 (x86), portado | Lo que escriben los shaders solo se copia de vuelta a la memoria del juego según la protección con que el juego reservó cada zona (bits observados en el log: 0x2404, 0x22004, 0x2004, 0x4…). Ellos: copia de vuelta de 12,9 a 10 ms, +1 fps (5070 Ti, 5090, 4080 SUPER). Por defecto en su versión, salvo con ray tracing por hardware |
 | — | `portguard` | `DEFEAT_PORT_GUARD=1` | Peppacodes (sin portar) | −3/4 ms medidos allí, pero cambia el candado central de la vigilancia de memoria en todo `watch.rs`, que difiere mucho del nuestro. Se porta solo si las tandas de CPU dan resultado. |
 
 ## Predicción y tandas (con 4 bases y 3 partidas de residencia)
@@ -57,6 +58,8 @@ Tandas (cada una 3 partidas; se compara la mediana con la base, 21,3 fps; si una
 `detile` y `colacopia` quedan para el final, sueltos, si sobra tiempo.
 
 ## Adoptado
+
+**Expulsión que cuenta como la cola de texturas** (VIctory-NVIDIA #3829 y 2fb0d44d, portado el 30-11-2026): la expulsión de texturas suma las reservas para render targets y buffers, como la cola, y empieza justo en la línea de bytes de la cola. En tarjetas de 8 GB la cola decía "no room" y la expulsión no arrancaba nunca. Activo siempre que `DEFEAT_SLOT_EVICT=1` (el lanzador lo pone); `DEFEAT_SLOT_EVICT_KEPT=0` vuelve a lo de antes.
 
 **Tanda B** (`merge`, `drivercache`, `envio`, `readback`, `bury`, `landaside`) va por defecto en el lanzador desde el 29-11-2026: 26,7 fps frente a 21,3 de la base, frame típico 37 ms frente a 47. Para volver a la base: `-More "DEFEAT_MERGE_SUBMISSIONS=0 DEFEAT_D3D12_BACKGROUND=1 DEFEAT_SEND_FREE_FIRST=0 DEFEAT_READ_BACK_POOL=0 DEFEAT_BURY_ASIDE=0 DEFEAT_LAND_ASIDE=0"`.
 
