@@ -471,8 +471,128 @@ struct Pipeline {
     /// One of the ray-tracing structure builder's ([`Builder`]).
     #[cfg(windows)]
     builder: bool,
+    /// A precompiled graphics pipeline (device method 0x1c8): host pipelines made per set of
+    /// bound target formats, as it names none ([`host_pipeline_for`]).
+    #[cfg(windows)]
+    variants: Option<Box<Variants>>,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
+
+/// A render target's or depth target's format as a pipeline names it: typed. A target bound
+/// without a view description has its texture's format, which may be typeless, and the host
+/// refuses a pipeline with a typeless target format (from Whiplash-NVIDIA,
+/// AntoninMichelq@8fe58c9a).
+#[cfg(windows)]
+fn typed_target(format: i32, depth: bool) -> i32 {
+    match (format, depth) {
+        (1, _) => 2,        // R32G32B32A32 -> FLOAT
+        (5, _) => 6,        // R32G32B32 -> FLOAT
+        (9, _) => 10,       // R16G16B16A16 -> FLOAT
+        (15, _) => 16,      // R32G32 -> FLOAT
+        (19, _) => 20,      // R32G8X24 -> D32_FLOAT_S8X24_UINT
+        (23, _) => 24,      // R10G10B10A2 -> UNORM
+        (27, _) => 28,      // R8G8B8A8 -> UNORM
+        (33, _) => 34,      // R16G16 -> FLOAT
+        (39, true) => 40,   // R32 -> D32_FLOAT
+        (39, false) => 41,  // R32 -> R32_FLOAT
+        (44, _) => 45,      // R24G8 -> D24_UNORM_S8_UINT
+        (48, _) => 49,      // R8G8 -> UNORM
+        (53, true) => 55,   // R16 -> D16_UNORM
+        (53, false) => 54,  // R16 -> R16_FLOAT
+        (60, _) => 61,      // R8 -> UNORM
+        (87 | 90, _) => 87, // B8G8R8A8_TYPELESS -> UNORM
+        (92, _) => 88,      // B8G8R8X8_TYPELESS -> UNORM (91 is B8G8R8A8_UNORM_SRGB)
+        (f, _) => f,
+    }
+}
+
+/// The bound render target and depth formats (host formats), the samples, the topology type
+/// and whether the draw is of rectangles: what a precompiled graphics pipeline's host pipeline
+/// is made for. From Whiplash-NVIDIA.
+#[cfg(windows)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Formats {
+    targets: [i32; 8],
+    count: u32,
+    depth: i32,
+    samples: u32,
+    /// The host topology type of the draw (D3D12's: 1 points, 2 lines, 3 triangles).
+    kind: i32,
+    /// Drawn as rectangles: a precompiled pipeline names no topology, and one drawn with
+    /// rectangles needs the geometry stage that completes them (`HostPipeline::rects`).
+    rects: bool,
+}
+
+#[cfg(windows)]
+impl Formats {
+    /// The bound targets and depth: the formats of their host views, else of their textures
+    /// (typed); a typed null view keeps its slot.
+    pub(crate) fn set(
+        &mut self,
+        targets: &[(
+            Option<&windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
+            Option<windows::Win32::Graphics::Direct3D12::D3D12_RENDER_TARGET_VIEW_DESC>,
+        )],
+        depth: Option<(&windows::Win32::Graphics::Direct3D12::ID3D12Resource, i32)>,
+    ) {
+        *self = Formats { kind: self.kind, rects: self.rects, samples: 1, ..Formats::default() };
+        let mut sampled = false;
+        let mut of = |texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, view: i32, is_depth: bool| {
+            // SAFETY: a live resource.
+            let desc = unsafe { texture.GetDesc() };
+            if !sampled {
+                self.samples = desc.SampleDesc.Count.max(1);
+                sampled = true;
+            }
+            typed_target(if view != 0 { view } else { desc.Format.0 }, is_depth)
+        };
+        let mut formats = [0; 8];
+        for (i, (texture, view)) in targets.iter().take(8).enumerate() {
+            let view = view.map_or(0, |d| d.Format.0);
+            formats[i] = match texture {
+                Some(t) => of(t, view, false),
+                None => typed_target(view, false),
+            };
+        }
+        let depth = depth.map_or(0, |(t, view)| of(t, view, true));
+        self.targets = formats;
+        self.count = targets.len().min(8) as u32;
+        self.depth = depth;
+    }
+
+    /// The draw's host topology (D3D's numbering), and whether it is of the console's
+    /// rectangles.
+    pub(crate) fn topology(&mut self, host: u32, rects: bool) {
+        self.kind = match host {
+            1 => 1,
+            2 | 3 | 10 | 11 => 2,
+            _ => 3,
+        };
+        self.rects = rects;
+    }
+
+    /// Mesh programs emit triangles and bypass the input assembler: a leftover vertex topology
+    /// must not split host variants or ask for rectangles.
+    fn for_precompiled(mut self, first_stage: &str) -> Self {
+        if first_stage == "mesh" {
+            self.kind = 3;
+            self.rects = false;
+        }
+        self
+    }
+}
+
+/// What a precompiled graphics pipeline's host pipelines are made from: its register and input
+/// layout blocks, and those made so far by bound formats.
+#[cfg(windows)]
+struct Variants {
+    regs: Vec<u8>,
+    layout: Vec<u8>,
+    /// Boxed: [`host_pipeline_for`] hands out references into them, which must not move when
+    /// the map grows.
+    #[allow(clippy::redundant_allocation)]
+    made: Mutex<HashMap<Formats, Box<Arc<make::Pending>>>>,
+}
 
 /// Stage names, in description order.
 const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geometry"];
@@ -506,7 +626,51 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
     }
-    make::ready(&pipeline(this).host)
+    let p = pipeline(this);
+    // A precompiled graphics pipeline has none without the bound targets
+    // ([`host_pipeline_for`]).
+    if p.variants.is_some() {
+        return None;
+    }
+    make::ready(&p.host)
+}
+
+/// The host pipeline of a title pipeline for draws into targets of `formats`: for a
+/// precompiled graphics pipeline (0x1c8) the one made for those formats (made on first use);
+/// for any other, [`host_pipeline`]. From Whiplash-NVIDIA.
+#[cfg(windows)]
+pub(crate) fn host_pipeline_for<'a>(this: This, formats: &Formats) -> Option<&'a host::HostPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    let p = pipeline(this);
+    let Some(v) = p.variants.as_ref() else {
+        return make::ready(&p.host);
+    };
+    let formats = formats.for_precompiled(p.shaders.first()?.stage);
+    let pending: *const Arc<make::Pending> = {
+        let mut made = v.made.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = made.entry(formats).or_insert_with(|| {
+            use windows::Win32::Graphics::Direct3D12::{D3D12_PRIMITIVE_TOPOLOGY_TYPE, D3D12_RT_FORMAT_ARRAY};
+            use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+            let mut targets = D3D12_RT_FORMAT_ARRAY { NumRenderTargets: formats.count, ..Default::default() };
+            for (t, &f) in targets.RTFormats.iter_mut().zip(&formats.targets) {
+                *t = DXGI_FORMAT(f);
+            }
+            let mut state = host::GraphicsState::precompiled(&v.regs, &v.layout, targets, DXGI_FORMAT(formats.depth), formats.samples);
+            if formats.kind != 0 {
+                state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE(formats.kind);
+            }
+            if formats.rects {
+                state.rectangles();
+            }
+            Box::new(Arc::new(make::Pending::new(p.shaders.clone(), Some(Box::new(state)))))
+        });
+        &**entry
+    };
+    // SAFETY: the box is kept, unmoved, for as long as the title pipeline lives (entries are
+    // never removed), as the pipeline itself is.
+    make::ready(unsafe { &*pending })
 }
 
 /// The host pipeline of a title pipeline for a draw under the console's
@@ -520,6 +684,10 @@ pub(crate) fn host_pipeline_masked<'a>(this: This) -> Option<&'a host::HostPipel
         return None;
     }
     let p = pipeline(this);
+    // A precompiled graphics pipeline: by bound formats only ([`host_pipeline_for`]).
+    if p.variants.is_some() {
+        return None;
+    }
     let masked = p
         .masked
         .get_or_init(|| {
@@ -730,9 +898,120 @@ pub(crate) extern "system" fn create_precompiled_compute(
     }
 }
 
+/// Device method 0x1c8 with `DEFEAT_PRECOMPILED` (`graphics` or `1`): a graphics pipeline
+/// from precompiled console code, `(desc, iid, out)`. Word 1/2 of the description are the
+/// register block, 3/4 the input layout block, then (code, length, map, length) records at
+/// words 5 and 9. Each code is looked up among the title's containers ([`crate::precompiled`]);
+/// the host pipelines are made per set of bound target formats ([`host_pipeline_for`]), with
+/// the state the register block gives (`host::GraphicsState::precompiled`). Ported from
+/// Whiplash-NVIDIA (its 13-word description only).
+#[cfg(windows)]
+pub(crate) extern "system" fn create_precompiled_graphics(
+    _: This,
+    desc: *const u8,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    if !out.is_null() {
+        // SAFETY: the title's out pointer.
+        unsafe { *out = std::ptr::null() };
+    }
+    let Some(w) = words::<13>(desc) else {
+        missed(0x1c8, "description unreadable");
+        return E_INVALIDARG;
+    };
+    let block = |at: usize, most: u64| -> Option<Vec<u8>> {
+        let (address, size) = (w[at], w[at + 1]);
+        if address < 0x10000 || size == 0 || size > most {
+            return None;
+        }
+        let mut bytes = vec![0u8; size as usize];
+        crate::host::read_into(address as *const u8, &mut bytes).then_some(bytes)
+    };
+    let Some(regs) = block(1, 0x1000) else {
+        missed(0x1c8, "register block unreadable");
+        return E_INVALIDARG;
+    };
+    let mut geometry: Option<Arc<Shader>> = None;
+    let mut pixel: Option<Arc<Shader>> = None;
+    for at in [5, 9] {
+        if w[at] == 0 {
+            continue;
+        }
+        match precompiled(&w, at, &["Vs", "Ms", "Ps"]) {
+            Some((stage @ ("Vs" | "Ms" | "Ps"), hash)) => {
+                let role = match stage {
+                    "Vs" => "vertex",
+                    "Ms" => "mesh",
+                    _ => "pixel",
+                };
+                let Some(bytes) = crate::precompiled::read_container(hash).filter(|b| blake3::hash(b) == hash) else {
+                    missed(0x1c8, "indexed container missing or corrupt");
+                    return E_NOTIMPL;
+                };
+                let slot = if stage == "Ps" { &mut pixel } else { &mut geometry };
+                if slot.replace(shader(role, &bytes)).is_some() {
+                    missed(0x1c8, "duplicate or conflicting native graphics stages");
+                    return E_NOTIMPL;
+                }
+            }
+            Some((stage, _)) => {
+                missed(0x1c8, &format!("code found in a container of stage {stage}"));
+                return E_NOTIMPL;
+            }
+            None => {
+                missed(0x1c8, "code not in the precompiled index");
+                return E_NOTIMPL;
+            }
+        }
+    }
+    let Some(geometry) = geometry else {
+        missed(0x1c8, "no vertex or mesh program");
+        return E_NOTIMPL;
+    };
+    let mesh = geometry.stage == "mesh";
+    // Mesh programs read no input layout.
+    let layout = if mesh { Vec::new() } else { block(3, 0x4000).unwrap_or_default() };
+    let mut shaders = vec![geometry];
+    shaders.extend(pixel);
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if made <= 4 || made.is_power_of_two() {
+        tracing::info!(
+            made,
+            stages = ?shaders.iter().map(|s| s.stage).collect::<Vec<_>>(),
+            regs = regs.len(),
+            layout = layout.len(),
+            "a precompiled graphics pipeline made from the title's containers (DEFEAT_PRECOMPILED)"
+        );
+    }
+    let variants = Variants { regs, layout, made: Mutex::new(HashMap::new()) };
+    hand_out_with(shaders, None, Some(Box::new(variants)), iid, out)
+}
+
 fn hand_out(
     shaders: Vec<Arc<Shader>>,
     #[cfg(windows)] graphics: Option<Box<host::GraphicsState>>,
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    hand_out_with(
+        shaders,
+        #[cfg(windows)]
+        graphics,
+        #[cfg(windows)]
+        None,
+        iid,
+        out,
+    )
+}
+
+/// [`hand_out`], for a precompiled graphics pipeline too (`variants`): its host pipelines wait
+/// for the targets of a draw, so none is started early or kept in the book.
+fn hand_out_with(
+    shaders: Vec<Arc<Shader>>,
+    #[cfg(windows)] graphics: Option<Box<host::GraphicsState>>,
+    #[cfg(windows)] variants: Option<Box<Variants>>,
     iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
@@ -740,9 +1019,10 @@ fn hand_out(
     #[cfg(windows)]
     let host = Arc::new(make::Pending::new(shaders.clone(), graphics));
     #[cfg(windows)]
-    known::note(host.key(), &shaders, host.graphics.as_deref());
-    #[cfg(windows)]
-    make::early(&host);
+    if variants.is_none() {
+        known::note(host.key(), &shaders, host.graphics.as_deref());
+        make::early(&host);
+    }
     #[cfg(windows)]
     let builder = of_builder(&shaders);
     #[cfg(windows)]
@@ -761,6 +1041,8 @@ fn hand_out(
         masked: OnceLock::new(),
         #[cfg(windows)]
         builder,
+        #[cfg(windows)]
+        variants,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });

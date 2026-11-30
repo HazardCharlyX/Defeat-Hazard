@@ -399,6 +399,16 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
     E_NOTIMPL
 }
 
+/// Device method 0x1c8: with `DEFEAT_PRECOMPILED` asking for it, a graphics pipeline from the
+/// title's own containers and its register block ([`crate::precompiled`]); else as before.
+extern "system" fn precompiled_graphics(this: This, desc: *const u8, iid: *const Iid, out: *mut This) -> HRESULT {
+    #[cfg(windows)]
+    if crate::precompiled::on(0x1c8) {
+        return crate::pipeline::create_precompiled_graphics(this, desc, iid, out);
+    }
+    unknown_pipeline::<0x1c8>(this, desc, iid, out)
+}
+
 /// Device method 0x218: with `DEFEAT_PRECOMPILED` asking for it, a compute pipeline from the
 /// title's own container ([`crate::precompiled`]); else as before.
 extern "system" fn precompiled_compute(this: This, desc: *const u8, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -459,7 +469,7 @@ static FUNCTIONS: Table<160> = {
     f[39] = query::create as *const (); // 0x138
     f[41] = signature::create as *const (); // 0x148
     f[48] = queue::create_x as *const (); // 0x180
-    f[57] = unknown_pipeline::<0x1c8> as *const (); // 0x1c8
+    f[57] = precompiled_graphics as *const (); // 0x1c8
     f[61] = descriptor::create_sampler_x as *const (); // 0x1e8
     f[62] = pipeline::create_compute_x as *const (); // 0x1f0
     f[67] = precompiled_compute as *const (); // 0x218

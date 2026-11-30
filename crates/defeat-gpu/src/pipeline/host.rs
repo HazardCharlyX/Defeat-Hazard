@@ -180,7 +180,294 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
     host
 }
 
+// The precompiled graphics pipelines (device method 0x1c8, `DEFEAT_PRECOMPILED`): their state
+// from the console's register block and input layout block. Ported from Whiplash-NVIDIA
+// (`crates/victory-gpu/src/pipeline/host.rs`, GPL-3.0-or-later), where the register places were
+// read from the title's blocks (LukeFarch 4ff43f8, 1c6e7aa).
+
+/// Where the precompiled pipeline method 0x1c8's register block (0x17c to
+/// 0x184 bytes of GFX10 register values) keeps what a host pipeline needs
+/// (read from the title's blocks on LukeFarch's branch, 4ff43f8, 1c6e7aa).
+mod regs {
+    /// `SPI_SHADER_COL_FORMAT`: 4 bits per target, 0 none.
+    pub const COL_FORMAT: usize = 0x70;
+    /// `CB_SHADER_MASK`: 4 bits per target (red to alpha), the channels the
+    /// pixel program exports. It was taken for the blend state's write mask
+    /// and is not that (see [`TARGET_MASK`]).
+    pub const SHADER_MASK: usize = 0x78;
+    /// `CB_TARGET_MASK`: 4 bits per target, the blend state's write masks.
+    /// Placed by run R11 of 27 November, which wrote every block down
+    /// (`VICTORY_PRECOMPILED_REGS` on Whiplash): of 11,213 blocks, the 10,989 whose pair
+    /// of programs the pipeline book also has as pipelines made from a
+    /// description all hold here the write masks of one of those, target by
+    /// target, at each of the six block sizes; no other dword does for the
+    /// pairs that mask a channel. (The dword after [`SHADER_MASK`] is
+    /// `CB_COLOR_CONTROL`.)
+    pub const TARGET_MASK: usize = 0xcc;
+    /// `DB_DEPTH_CONTROL`, `DB_STENCIL_CONTROL`, and front/back `DB_STENCILREFMASK`.
+    pub const DEPTH: usize = 0xb8;
+    pub const STENCIL: usize = 0xbc;
+    pub const STENCIL_MASKS: usize = 0xc0;
+    /// `CB_BLEND0_CONTROL` to `CB_BLEND7_CONTROL`.
+    pub const BLEND: usize = 0xd0;
+}
+
+/// A GFX10 compare function as D3D12's (NEVER 0 to ALWAYS 7).
+fn compare(f: u32) -> D3D12_COMPARISON_FUNC {
+    D3D12_COMPARISON_FUNC((f & 7) as i32 + 1)
+}
+
+/// A GFX10 stencil operation as D3D12's.
+fn stencil_op(op: u32) -> D3D12_STENCIL_OP {
+    match op & 0xf {
+        1 => D3D12_STENCIL_OP_ZERO,
+        3 | 4 => D3D12_STENCIL_OP_REPLACE,
+        5 => D3D12_STENCIL_OP_INCR_SAT,
+        6 => D3D12_STENCIL_OP_DECR_SAT,
+        7 => D3D12_STENCIL_OP_INVERT,
+        8 => D3D12_STENCIL_OP_INCR,
+        9 => D3D12_STENCIL_OP_DECR,
+        _ => D3D12_STENCIL_OP_KEEP,
+    }
+}
+
+/// A GFX10 blend factor as D3D12's.
+fn blend_factor(f: u32) -> D3D12_BLEND {
+    match f {
+        0 => D3D12_BLEND_ZERO,
+        2 => D3D12_BLEND_SRC_COLOR,
+        3 => D3D12_BLEND_INV_SRC_COLOR,
+        4 => D3D12_BLEND_SRC_ALPHA,
+        5 => D3D12_BLEND_INV_SRC_ALPHA,
+        6 => D3D12_BLEND_DEST_ALPHA,
+        7 => D3D12_BLEND_INV_DEST_ALPHA,
+        8 => D3D12_BLEND_DEST_COLOR,
+        9 => D3D12_BLEND_INV_DEST_COLOR,
+        10 => D3D12_BLEND_SRC_ALPHA_SAT,
+        13 | 19 => D3D12_BLEND_BLEND_FACTOR,
+        14 | 20 => D3D12_BLEND_INV_BLEND_FACTOR,
+        15 => D3D12_BLEND_SRC1_COLOR,
+        16 => D3D12_BLEND_INV_SRC1_COLOR,
+        17 => D3D12_BLEND_SRC1_ALPHA,
+        18 => D3D12_BLEND_INV_SRC1_ALPHA,
+        _ => D3D12_BLEND_ONE,
+    }
+}
+
+/// A GFX10 blend function as D3D12's.
+fn blend_op(f: u32) -> D3D12_BLEND_OP {
+    match f {
+        1 => D3D12_BLEND_OP_SUBTRACT,
+        2 => D3D12_BLEND_OP_MIN,
+        3 => D3D12_BLEND_OP_MAX,
+        4 => D3D12_BLEND_OP_REV_SUBTRACT,
+        _ => D3D12_BLEND_OP_ADD,
+    }
+}
+
+fn dword(bytes: &[u8], at: usize) -> u32 {
+    bytes
+        .get(at..at + 4)
+        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Whether a precompiled pipeline's write masks take in the blend state's
+/// ([`regs::TARGET_MASK`]). `DEFEAT_PRECOMPILED_MASK=shader`: not, every
+/// channel the pixel program exports is written, as before R11 (the title's
+/// boxes drawn for their depth test alone then show as black boxes, and
+/// masked alpha is written).
+fn blend_state_masks() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let alone = shader_mask_alone(std::env::var("DEFEAT_PRECOMPILED_MASK").ok().as_deref()).unwrap_or_else(|v| {
+            tracing::warn!(value = %v, "DEFEAT_PRECOMPILED_MASK is not `shader`: as unset");
+            false
+        });
+        if alone {
+            tracing::warn!("precompiled pipelines write every channel their pixel programs export, whatever the blend state's write masks (DEFEAT_PRECOMPILED_MASK=shader)");
+        }
+        !alone
+    })
+}
+
+/// `DEFEAT_PRECOMPILED_MASK`: `shader` asks for the old reading; unset or
+/// empty does not; anything else is not a value of the switch.
+fn shader_mask_alone(value: Option<&str>) -> Result<bool, String> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(false),
+        Some("shader") => Ok(true),
+        Some(v) => Err(v.to_owned()),
+    }
+}
+
+/// The write mask of each target of a precompiled pipeline: the channels
+/// the pixel program exports (`shader`, 4 bits per target), of them those
+/// the blend state lets through (`written`, likewise; `None`: all). The
+/// console writes a channel only with both.
+fn write_masks(shader: u32, written: Option<u32>) -> [u8; 8] {
+    let both = shader & written.unwrap_or(u32::MAX);
+    std::array::from_fn(|i| ((both >> (4 * i)) & 0xf) as u8)
+}
+
+/// The input elements of the precompiled pipeline method's layout block:
+/// a header whose u32 at 0x4c counts the elements, then from 0x50 per
+/// element: u32 name length (with its NUL), the name, u32 semantic index,
+/// u32 format, u32 input slot, u32 offset, u32 slot class, u32 step rate.
+/// A block that does not parse to its end gives the elements before.
+fn precompiled_inputs(layout: &[u8]) -> Vec<(CString, D3D12_INPUT_ELEMENT_DESC)> {
+    let mut out = Vec::new();
+    let count = dword(layout, 0x4c).min(32);
+    let mut at = 0x50;
+    for _ in 0..count {
+        let len = dword(layout, at) as usize;
+        let Some(name) = layout.get(at + 4..at + 4 + len) else {
+            break;
+        };
+        let Ok(name) = CStr::from_bytes_until_nul(name) else {
+            break;
+        };
+        let f = at + 4 + len;
+        if layout.len() < f + 24 {
+            break;
+        }
+        out.push((
+            name.to_owned(),
+            D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR::null(),
+                SemanticIndex: dword(layout, f),
+                Format: DXGI_FORMAT(crate::resource::pc_format(dword(layout, f + 4)) as i32),
+                InputSlot: dword(layout, f + 8),
+                AlignedByteOffset: dword(layout, f + 12),
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION(dword(layout, f + 16) as i32),
+                InstanceDataStepRate: dword(layout, f + 20),
+            },
+        ));
+        at = f + 24;
+    }
+    out
+}
+
+
 impl GraphicsState {
+    /// The state of a pipeline of the precompiled method 0x1c8: from its
+    /// register block (`regs`) and input layout block (`layout`), drawing
+    /// into targets of `targets` and depth of `depth_format` (the method
+    /// names no formats: the pipeline is made per set of targets bound).
+    /// shortcut: nothing is culled, as the register that holds culling is
+    /// not confirmed.
+    pub(crate) fn precompiled(
+        regs: &[u8],
+        layout: &[u8],
+        targets: D3D12_RT_FORMAT_ARRAY,
+        depth_format: DXGI_FORMAT,
+        samples: u32,
+    ) -> GraphicsState {
+        Self::precompiled_with(regs, layout, targets, depth_format, samples, blend_state_masks())
+    }
+
+    /// [`Self::precompiled`]; `blend_masks`: the blend state's write masks
+    /// are taken in (not: every channel the pixel program exports is
+    /// written).
+    fn precompiled_with(
+        regs: &[u8],
+        layout: &[u8],
+        targets: D3D12_RT_FORMAT_ARRAY,
+        depth_format: DXGI_FORMAT,
+        samples: u32,
+        blend_masks: bool,
+    ) -> GraphicsState {
+        let mut g = GraphicsState::default();
+        let (names, inputs): (Vec<CString>, Vec<D3D12_INPUT_ELEMENT_DESC>) =
+            precompiled_inputs(layout).into_iter().unzip();
+        g.names = names;
+        g.inputs = inputs
+            .into_iter()
+            .zip(&g.names)
+            .map(|(e, name)| D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(name.as_ptr().cast()),
+                ..e
+            })
+            .collect();
+        let masks = write_masks(dword(regs, regs::SHADER_MASK), blend_masks.then(|| dword(regs, regs::TARGET_MASK)));
+        g.blend.IndependentBlendEnable = true.into();
+        for (i, t) in g.blend.RenderTarget.iter_mut().enumerate() {
+            let c = dword(regs, regs::BLEND + 4 * i);
+            t.RenderTargetWriteMask = masks[i];
+            t.BlendEnable = (c & (1 << 30) != 0).into();
+            t.SrcBlend = blend_factor(c & 0x1f);
+            t.BlendOp = blend_op((c >> 5) & 7);
+            t.DestBlend = blend_factor((c >> 8) & 0x1f);
+            if c & (1 << 29) != 0 {
+                t.SrcBlendAlpha = blend_factor((c >> 16) & 0x1f);
+                t.BlendOpAlpha = blend_op((c >> 21) & 7);
+                t.DestBlendAlpha = blend_factor((c >> 24) & 0x1f);
+            } else {
+                (t.SrcBlendAlpha, t.BlendOpAlpha, t.DestBlendAlpha) =
+                    (t.SrcBlend, t.BlendOp, t.DestBlend);
+            }
+            // Alpha factors that name colour are not allowed for alpha.
+            for f in [&mut t.SrcBlendAlpha, &mut t.DestBlendAlpha] {
+                *f = match *f {
+                    D3D12_BLEND_SRC_COLOR => D3D12_BLEND_SRC_ALPHA,
+                    D3D12_BLEND_INV_SRC_COLOR => D3D12_BLEND_INV_SRC_ALPHA,
+                    D3D12_BLEND_DEST_COLOR => D3D12_BLEND_DEST_ALPHA,
+                    D3D12_BLEND_INV_DEST_COLOR => D3D12_BLEND_INV_DEST_ALPHA,
+                    D3D12_BLEND_SRC1_COLOR => D3D12_BLEND_SRC1_ALPHA,
+                    D3D12_BLEND_INV_SRC1_COLOR => D3D12_BLEND_INV_SRC1_ALPHA,
+                    f => f,
+                };
+            }
+        }
+        // Targets the shader exports nothing to keep their format but are
+        // not written.
+        let exports = dword(regs, regs::COL_FORMAT);
+        for i in 0..8 {
+            if (exports >> (4 * i)) & 0xf == 0 {
+                g.blend.RenderTarget[i].RenderTargetWriteMask = 0;
+                g.blend.RenderTarget[i].BlendEnable = false.into();
+            }
+        }
+        let depth = dword(regs, regs::DEPTH);
+        let stencil = dword(regs, regs::STENCIL);
+        let masks = dword(regs, regs::STENCIL_MASKS);
+        g.depth.DepthEnable = (depth & 2 != 0).into();
+        g.depth.DepthWriteMask = if depth & 4 != 0 {
+            D3D12_DEPTH_WRITE_MASK_ALL
+        } else {
+            D3D12_DEPTH_WRITE_MASK_ZERO
+        };
+        g.depth.DepthFunc = compare(depth >> 4);
+        g.depth.StencilEnable = (depth & 1 != 0).into();
+        g.depth.StencilReadMask = (masks >> 8) as u8;
+        g.depth.StencilWriteMask = (masks >> 16) as u8;
+        let face = |func: u32, ops: u32| D3D12_DEPTH_STENCILOP_DESC {
+            StencilFailOp: stencil_op(ops),
+            StencilPassOp: stencil_op(ops >> 4),
+            StencilDepthFailOp: stencil_op(ops >> 8),
+            StencilFunc: compare(func),
+        };
+        g.depth.FrontFace = face(depth >> 8, stencil);
+        g.depth.BackFace = if depth & 0x80 != 0 {
+            face(depth >> 20, stencil >> 12)
+        } else {
+            g.depth.FrontFace
+        };
+        g.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+        g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        g.targets = targets;
+        g.depth_format = depth_format;
+        g.samples.Count = samples.max(1);
+        g
+    }
+
+    /// Drawn as the console's rectangles: a precompiled pipeline names no
+    /// topology, and one drawn with rectangles needs the geometry stage
+    /// that completes them (`HostPipeline::rects`).
+    pub(crate) fn rectangles(&mut self) {
+        self.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE(RECTANGLES);
+        self.rasterizer.CullMode = D3D12_CULL_MODE_NONE;
+    }
+
     /// Whether the draws are a pass over the screen: no vertex input, no
     /// depth or stencil, a target. Such passes fill tables once; their shaders
     /// are few. (After upstream 18e57db8.)
@@ -1571,5 +1858,72 @@ mod tests {
             element(DXGI_FORMAT_R32_FLOAT, D3D12_APPEND_ALIGNED_ELEMENT),
         ];
         let _ = offsets(&inputs);
+    }
+
+    // The precompiled pipelines' state (from Whiplash-NVIDIA's tests).
+    fn block(dwords: &[(usize, u32)]) -> Vec<u8> {
+        let mut out = vec![0u8; 0x180];
+        for &(at, value) in dwords {
+            out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    /// The write masks of a precompiled pipeline made from `block` for two
+    /// colour targets, with the blend state's masks taken in or not.
+    fn precompiled_masks(block: &[u8], blend_masks: bool) -> [u8; 2] {
+        let t = targets(&[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM]);
+        let g = GraphicsState::precompiled_with(block, &[], t, DXGI_FORMAT_D32_FLOAT_S8X24_UINT, 1, blend_masks);
+        [g.blend.RenderTarget[0].RenderTargetWriteMask, g.blend.RenderTarget[1].RenderTargetWriteMask]
+    }
+
+    #[test]
+    fn a_precompiled_pipeline_writes_no_channel_its_blend_state_masks() {
+        // The shader exports every channel of both targets.
+        let [formats, shader] = [(regs::COL_FORMAT, 0x44), (regs::SHADER_MASK, 0xff)];
+        // Colour off (a box drawn for its depth test only: the black box of
+        // the idle camera's close shots was one drawn in colour).
+        let off = block(&[formats, shader, (regs::TARGET_MASK, 0)]);
+        assert_eq!(precompiled_masks(&off, true), [0, 0]);
+        // The old reading: whatever the shader exports is written.
+        assert_eq!(precompiled_masks(&off, false), [0xf, 0xf]);
+        // Colour off on target 0 alone.
+        let first = block(&[formats, shader, (regs::TARGET_MASK, 0xffff_fff0)]);
+        assert_eq!(precompiled_masks(&first, true), [0, 0xf]);
+        // All but alpha on target 0, red and green on target 1.
+        let partial = block(&[formats, shader, (regs::TARGET_MASK, 0x37)]);
+        assert_eq!(precompiled_masks(&partial, true), [7, 3]);
+        assert_eq!(precompiled_masks(&partial, false), [0xf, 0xf]);
+        // The dwords beside the shader's mask are other registers.
+        let beside = block(&[formats, shader, (regs::TARGET_MASK, 0xffff_ffff), (0x74, 0), (0x7c, 0)]);
+        assert_eq!(precompiled_masks(&beside, true), [0xf, 0xf]);
+    }
+
+    #[test]
+    fn a_precompiled_pipeline_writes_no_channel_its_shader_does_not_export() {
+        // The blend state lets everything through; the shader exports red
+        // to target 0 (a one-channel target) and red and green to target 1.
+        let narrow = block(&[(regs::COL_FORMAT, 0x44), (regs::SHADER_MASK, 0x31), (regs::TARGET_MASK, 0xffff_ffff)]);
+        assert_eq!(precompiled_masks(&narrow, true), [1, 3]);
+        assert_eq!(precompiled_masks(&narrow, false), [1, 3]);
+        // Both narrow: what both have.
+        let both = block(&[(regs::COL_FORMAT, 0x44), (regs::SHADER_MASK, 0x7f), (regs::TARGET_MASK, 0x3e)]);
+        assert_eq!(precompiled_masks(&both, true), [0xe, 3]);
+        // A target without an export format is not written, whatever the masks.
+        let none = block(&[(regs::COL_FORMAT, 0x40), (regs::SHADER_MASK, 0xff), (regs::TARGET_MASK, 0xffff_ffff)]);
+        assert_eq!(precompiled_masks(&none, true), [0, 0xf]);
+        // A block that ends before the blend state's masks reads as none there.
+        assert_eq!(precompiled_masks(&narrow[..regs::TARGET_MASK], true), [0, 0]);
+    }
+
+    #[test]
+    fn the_write_mask_switch_takes_one_value() {
+        assert_eq!(shader_mask_alone(None), Ok(false));
+        assert_eq!(shader_mask_alone(Some("")), Ok(false));
+        assert_eq!(shader_mask_alone(Some("shader")), Ok(true));
+        assert_eq!(shader_mask_alone(Some(" shader ")), Ok(true));
+        for v in ["0", "1", "auto", "0xcc"] {
+            assert_eq!(shader_mask_alone(Some(v)), Err(v.to_owned()), "{v:?}");
+        }
     }
 }
