@@ -31,17 +31,26 @@ Set-Content -Path defeat.toml -Encoding ascii -Value "[paths]`ngame_dir = 'D:\RU
 
 ## Gestor (Defeat-Hazard Manager)
 
-Doble clic en **`Defeat-Hazard-Manager.cmd`** abre una ventana desde la que se hace todo:
+Doble clic en **`Defeat-Hazard-Manager.cmd`** abre una ventana desde la que se hace todo. En **Inicio** se
+elige un perfil con un clic:
 
-| Pestaña / botón | Qué hace |
+| Perfil | Para qué |
 |---|---|
-| Juego | Elegir el `game_scarlett_master.exe` de tu copia (se guarda en `defeat.toml`) y la carpeta donde guardar los logs de las partidas |
-| Configuración | Perfil (Series X / S), resolución, DLSS, generación de frames, límite de fps, contador y pantalla completa (lo mismo que el menú F1, en `defeat-settings.txt`) |
+| Recomendado | Series X a 1440, DLSS Calidad, sin generación de frames |
+| Máximo rendimiento | Series S a 720 con DLSS Calidad: el más fluido |
+| Mejores gráficos | Series X a 1440 con DLAA |
+| Poca VRAM (8 GB) | Series S con texturas grandes a la mitad y pool compacto (RTX 4060, 5060...) |
+| Fluidez visual | Series S con generación de frames 2x |
+| Pruebas (tanda E) | Recomendado más los experimentos nuevos de CPU |
+
+| Página / botón | Qué hace |
+|---|---|
+| Inicio | Perfiles, la copia del juego (`game_scarlett_master.exe`, en `defeat.toml`) y un resumen de con qué se jugará |
+| Ajustes | Consola, resolución, DLSS, generación de frames, límite de fps, contador y pantalla completa (lo mismo que el menú F1, en `defeat-settings.txt`) |
 | Experimentos | Interruptores en prueba (`docs/experimentos.md`) y otros `DEFEAT_*` a mano (en `defeat-manager.txt`) |
-| Herramientas | Abrir o guardar el último log, descargar DLSS o FSR 3, instalar Direct3D 12 Agility (Windows 10) |
-| Compilar | `cargo build --release`, con la salida en la ventana |
-| Precargar shaders | La precarga con la configuración elegida, sin arrancar el juego |
-| Jugar | Arranca el juego con todo lo anterior, en su propia ventana |
+| Herramientas | Carpeta de partidas, guardar o abrir el último log, descargar DLSS o FSR 3, instalar Direct3D 12 Agility (Windows 10) |
+| Consola | La salida de Compilar, Precargar shaders o Agility, en directo |
+| Compilar / Precargar shaders / Jugar | `cargo build --release`; la precarga con la configuración elegida sin arrancar el juego; el juego en su propia ventana |
 
 ## Jugar
 

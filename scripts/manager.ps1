@@ -1,19 +1,20 @@
-﻿# Defeat-Hazard Manager: una ventana para compilar, precargar shaders, cambiar la configuración, elegir la copia
-# del juego y jugar. No instala nada: PowerShell 5.1 y Windows Forms, que vienen con Windows.
+﻿# Defeat-Hazard Manager: una ventana para elegir perfil, compilar, precargar shaders, cambiar ajustes, elegir la
+# copia del juego y jugar. PowerShell 5.1 y WPF, que vienen con Windows: no hay nada que instalar.
 #
 #   Defeat-Hazard-Manager.cmd
 #
 # Dónde guarda cada cosa (los mismos archivos que ya usan el lanzador y el juego):
 #   defeat.toml          game_dir: la carpeta del juego (git no lo sigue)
-#   defeat-settings.txt  perfil, resolución, DLSS, generación de frames y fps (lo mismo que el menú F1)
-#   defeat-manager.txt   experimentos marcados, interruptores extra y carpeta de partidas (solo del gestor)
-# Juega y precarga a través de scripts\play-defeat.ps1, así que todo lo que hace el lanzador sigue igual.
+#   defeat-settings.txt  consola, resolución, DLSS, generación de frames, fps (lo mismo que el menú F1)
+#   defeat-manager.txt   perfil elegido, experimentos, interruptores extra y carpeta de partidas (solo del gestor)
+# Juega y precarga a través de scripts\play-defeat.ps1: todo lo que hace el lanzador sigue igual.
+#
+# DEFEAT_MANAGER_SHOT=<archivo.png> (y DEFEAT_MANAGER_PAGE=NavHome|NavSettings|NavExp|NavTools|NavLog): dibuja la
+# ventana en ese archivo y se cierra, sin guardar nada (para revisarla sin verla).
 
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 
 $repo = Split-Path -Parent $PSScriptRoot
 $play = Join-Path $PSScriptRoot 'play-defeat.ps1'
@@ -23,21 +24,46 @@ $mine = Join-Path $repo 'defeat-manager.txt'
 $exe = Join-Path $repo 'target\release\defeat-hazard.exe'
 $dataDir = Join-Path $env:LOCALAPPDATA 'defeat'
 $lastRun = Join-Path $dataDir 'last-run.log'
+$shot = $env:DEFEAT_MANAGER_SHOT
 New-Item -ItemType Directory -Force $dataDir | Out-Null
 
-# --- Experimentos (docs/experimentos.md): nombre, interruptores, qué hace -----------------------------------
-$experiments = @(
-    @{ Key = 'propias';  Switches = 'DEFEAT_POOL_MOST_KB=1024'; Text = 'propias: texturas grandes fuera de los bloques del pool (la VRAM que se suelta vuelve a Windows)' }
-    @{ Key = 'askfirst'; Switches = 'DEFEAT_ASK_FIRST=1'; Text = 'askfirst: la consulta del write watch empieza en otro hilo (CPU)' }
-    @{ Key = 'split';    Switches = 'DEFEAT_SUBMIT_SPLIT=1'; Text = 'split: preparar un envío mientras otro se manda (CPU)' }
-    @{ Key = 'clases';   Switches = 'DEFEAT_UNIFIED_BACK=wc,coherent,cpu-only,unknown DEFEAT_WC_PIECES=2 DEFEAT_WC_NO_BACK_PC=1 DEFEAT_WC_NO_BACK_MIN_BYTES=1024'; Text = 'clases: copiar de vuelta solo lo que el juego lee, por clase de memoria (CPU)' }
-    @{ Key = 'pack';     Switches = 'DEFEAT_POOL_PACK=1'; Text = 'pack: el pool llena primero el bloque más lleno' }
-    @{ Key = 'mitad';    Switches = 'DEFEAT_TEXTURE_DROP_MIN=2048'; Text = 'mitad: texturas de 2048 o más empiezan en su segundo nivel (menos VRAM, menos nitidez)' }
-    @{ Key = 'niveles';  Switches = 'DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1 DEFEAT_LEVELS_FREE=1'; Text = 'nivelesliberar: memoria por niveles de textura, devuelta al soltarlos (riesgo)' }
-    @{ Key = 'driver';   Switches = 'DEFEAT_D3D12_BACKGROUND=1'; Text = 'driver: compilación de shaders del driver en segundo plano (RTX 50 lentas)' }
-)
+# --- Experimentos (docs/experimentos.md) ---------------------------------------------------------------------
+$experiments = [ordered]@{
+    propias  = @{ Name = 'Texturas fuera del pool'; Switches = 'DEFEAT_POOL_MOST_KB=1024'; Text = 'Las texturas grandes van aparte: la VRAM que se suelta vuelve a Windows. Medido: tarjeta de 9,0 a 6,7 ms por frame.' }
+    askfirst = @{ Name = 'Write watch adelantado'; Switches = 'DEFEAT_ASK_FIRST=1'; Text = 'La consulta de memoria cambiada empieza en otro hilo (unos 3 ms de CPU por frame). Sin probar.' }
+    split    = @{ Name = 'Envío en dos hilos'; Switches = 'DEFEAT_SUBMIT_SPLIT=1'; Text = 'Prepara un envío a la tarjeta mientras se manda el anterior. Sin probar: si algo parpadea, es este.' }
+    clases   = @{ Name = 'Copia de vuelta por clases'; Switches = 'DEFEAT_UNIFIED_BACK=wc,coherent,cpu-only,unknown DEFEAT_WC_PIECES=2 DEFEAT_WC_NO_BACK_PC=1 DEFEAT_WC_NO_BACK_MIN_BYTES=1024'; Text = 'Solo copia al PC lo que la GPU escribe en memoria que el juego lee. Sin probar (en VIctory-NVIDIA: +1 fps).' }
+    pack     = @{ Name = 'Pool compacto'; Switches = 'DEFEAT_POOL_PACK=1'; Text = 'Las texturas nuevas van al bloque más lleno, para que los vacíos vuelvan a Windows.' }
+    mitad    = @{ Name = 'Texturas grandes a la mitad'; Switches = 'DEFEAT_TEXTURE_DROP_MIN=2048'; Text = 'Las de 2048 o más empiezan en su segundo nivel: una cuarta parte de memoria, algo menos nítidas.' }
+    niveles  = @{ Name = 'Niveles bajo demanda'; Switches = 'DEFEAT_LEVELS_ON_DEMAND=1 DEFEAT_LEVELS_XOR=1 DEFEAT_LEVELS_FREE=1'; Text = 'Memoria por niveles de textura, devuelta al soltarlos. Arriesgado: puede gastar más.' }
+    driver   = @{ Name = 'Shaders del driver en segundo plano'; Switches = 'DEFEAT_D3D12_BACKGROUND=1'; Text = 'Para RTX 50 que van muy lentas: deja al driver optimizar shaders mientras juegas.' }
+}
 
-# --- Archivos de ajustes: líneas NOMBRE=valor, se conservan las que no tocamos ------------------------------
+# --- Perfiles ---------------------------------------------------------------------------------------------------
+# Console: x | s.  Res: 1440 | 1080to1440 | 4k.  Dlss: dlaa | quality | balanced | performance | off.
+# Fg: 0 | 2 | 3 | 4.  Fps: 30 | 40 | 60 | 1000 (sin límite).
+$presets = [ordered]@{
+    recomendado = @{ Title = 'Recomendado'; Badge = 'EL TUYO'; Icon = [string][char]0x2605
+        Text = 'Series X a 1440 con DLSS Calidad, sin generación de frames. El equilibrio de siempre.'
+        Console = 'x'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias') }
+    rendimiento = @{ Title = 'Máximo rendimiento'; Badge = 'MÁS FPS'; Icon = [string][char]0x26A1
+        Text = 'Series S a 720 con DLSS Calidad. El más fluido: 36 fps medidos en una RTX 3080.'
+        Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias') }
+    graficos = @{ Title = 'Mejores gráficos'; Badge = 'NITIDEZ'; Icon = [string][char]0x25C6
+        Text = 'Series X a 1440 con DLAA: la imagen más limpia, a cambio de unos cuantos fps.'
+        Console = 'x'; Res = '1440'; Dlss = 'dlaa'; Fg = '0'; Fps = '1000'; Exp = @('propias') }
+    vram = @{ Title = 'Poca VRAM (8 GB)'; Badge = '8 GB'; Icon = [string][char]0x25A3
+        Text = 'Series S, texturas grandes a la mitad y pool compacto. Para RTX 4060, 5060 y parecidas.'
+        Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias', 'pack', 'mitad') }
+    fluidez = @{ Title = 'Fluidez visual'; Badge = 'FRAME GEN'; Icon = [string][char]0x224B
+        Text = 'Series S con generación de frames 2x: más imágenes por segundo, pero más latencia y VRAM.'
+        Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '2'; Fps = '1000'; Exp = @('propias') }
+    pruebas = @{ Title = 'Pruebas (tanda E)'; Badge = 'EXPERIMENTAL'; Icon = [string][char]0x2697
+        Text = 'Recomendado con lo nuevo de CPU: envío en dos hilos, write watch adelantado y copia por clases.'
+        Console = 'x'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias', 'askfirst', 'split', 'clases') }
+}
+
+# --- Archivos de ajustes: líneas NOMBRE=valor; se conservan las que no tocamos ----------------------------------
 function Read-Pairs([string]$path) {
     $pairs = [ordered]@{}
     if (Test-Path -LiteralPath $path) {
@@ -49,6 +75,7 @@ function Read-Pairs([string]$path) {
 }
 
 function Write-Pairs([string]$path, $pairs, [string]$header) {
+    if ($shot) { return }
     $lines = New-Object System.Collections.Generic.List[string]
     $seen = @{}
     if (Test-Path -LiteralPath $path) {
@@ -86,195 +113,527 @@ function Set-GameDir([string]$dir) {
     [IO.File]::WriteAllText($toml, $text, [Text.UTF8Encoding]::new($false))
 }
 
-# --- Ventana -------------------------------------------------------------------------------------------------
-$font = New-Object System.Drawing.Font('Segoe UI', 9.5)
-$bold = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$form = New-Object System.Windows.Forms.Form
-$form.Text = 'Defeat-Hazard Manager'
-$form.Size = New-Object System.Drawing.Size(860, 720)
-$form.MinimumSize = New-Object System.Drawing.Size(760, 600)
-$form.StartPosition = 'CenterScreen'
-$form.Font = $font
+# --- Interfaz -----------------------------------------------------------------------------------------------------
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Defeat-Hazard Manager" Width="1100" Height="780" MinWidth="960" MinHeight="680"
+        WindowStartupLocation="CenterScreen" Background="#0E1015" Foreground="#E8EAF0"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <Style x:Key="Btn" TargetType="Button">
+      <Setter Property="Foreground" Value="#E8EAF0"/>
+      <Setter Property="Background" Value="#1E222C"/>
+      <Setter Property="BorderBrush" Value="#2E3442"/>
+      <Setter Property="Padding" Value="16,9"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.85"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.7"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.35"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
 
-$status = New-Object System.Windows.Forms.Label
-$status.Dock = 'Top'; $status.Height = 54; $status.Padding = New-Object System.Windows.Forms.Padding(10, 8, 10, 4)
-$status.Font = $bold
+    <Style x:Key="Nav" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#AEB6C6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Margin" Value="0,2"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="b" Background="Transparent" CornerRadius="8" Padding="12,10">
+              <StackPanel Orientation="Horizontal">
+                <Border x:Name="bar" Width="3" Height="16" CornerRadius="2" Background="Transparent" Margin="0,0,12,0"/>
+                <ContentPresenter VerticalAlignment="Center"/>
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#151820"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="b" Property="Background" Value="#1A1E27"/>
+                <Setter TargetName="bar" Property="Background" Value="#FF5A36"/>
+                <Setter Property="Foreground" Value="#FFFFFF"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
 
-$tabs = New-Object System.Windows.Forms.TabControl
-$tabs.Dock = 'Top'; $tabs.Height = 330
+    <Style x:Key="Pill" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#C9CFDC"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="0,0,8,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="b" Background="#171A22" BorderBrush="#2A303C" BorderThickness="1" CornerRadius="17" Padding="16,7">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#4A5263"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="b" Property="Background" Value="#2A1A17"/>
+                <Setter TargetName="b" Property="BorderBrush" Value="#FF5A36"/>
+                <Setter Property="Foreground" Value="#FFFFFF"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
 
-$buttons = New-Object System.Windows.Forms.FlowLayoutPanel
-$buttons.Dock = 'Top'; $buttons.Height = 48; $buttons.Padding = New-Object System.Windows.Forms.Padding(8, 6, 8, 0)
+    <Style x:Key="Toggle" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="#E8EAF0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid Background="Transparent">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Border x:Name="track" Width="40" Height="22" CornerRadius="11" Background="#2A303C" VerticalAlignment="Top" Margin="0,1,14,0">
+                <Ellipse x:Name="knob" Width="16" Height="16" Fill="#8A93A6" HorizontalAlignment="Left" Margin="3,0"/>
+              </Border>
+              <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="track" Property="Background" Value="#FF5A36"/>
+                <Setter TargetName="knob" Property="Fill" Value="#FFFFFF"/>
+                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
 
-$output = New-Object System.Windows.Forms.TextBox
-$output.Multiline = $true; $output.ReadOnly = $true; $output.ScrollBars = 'Vertical'; $output.Dock = 'Fill'
-$output.Font = New-Object System.Drawing.Font('Consolas', 9); $output.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 24)
-$output.ForeColor = [System.Drawing.Color]::FromArgb(220, 220, 220); $output.WordWrap = $false
+    <Style TargetType="ScrollBar">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Width" Value="8"/>
+      <Setter Property="MinWidth" Value="8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb"><Border CornerRadius="4" Background="#2E3442" Margin="1"/></ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Horizontal">
+          <Setter Property="Width" Value="Auto"/>
+          <Setter Property="MinWidth" Value="0"/>
+          <Setter Property="Height" Value="8"/>
+          <Setter Property="MinHeight" Value="8"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ScrollBar">
+                <Track x:Name="PART_Track" IsDirectionReversed="False">
+                  <Track.Thumb>
+                    <Thumb>
+                      <Thumb.Template>
+                        <ControlTemplate TargetType="Thumb"><Border CornerRadius="4" Background="#2E3442" Margin="1"/></ControlTemplate>
+                      </Thumb.Template>
+                    </Thumb>
+                  </Track.Thumb>
+                </Track>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
 
-function Add-Row($panel, [string]$label, $control) {
-    $l = New-Object System.Windows.Forms.Label
-    $l.Text = $label; $l.AutoSize = $true; $l.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 3)
-    $panel.Controls.Add($l)
-    $panel.Controls.Add($control)
+    <Style x:Key="H1" TargetType="TextBlock"><Setter Property="FontSize" Value="24"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,4"/></Style>
+    <Style x:Key="Sub" TargetType="TextBlock"><Setter Property="Foreground" Value="#8A93A6"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="0,0,0,18"/></Style>
+    <Style x:Key="Label" TargetType="TextBlock"><Setter Property="Foreground" Value="#8A93A6"/><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Margin" Value="0,16,0,8"/></Style>
+    <Style x:Key="Box" TargetType="TextBox">
+      <Setter Property="Background" Value="#11141A"/><Setter Property="Foreground" Value="#E8EAF0"/>
+      <Setter Property="BorderBrush" Value="#2A303C"/><Setter Property="Padding" Value="8,7"/><Setter Property="CaretBrush" Value="#E8EAF0"/>
+    </Style>
+  </Window.Resources>
+
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+
+    <!-- Barra lateral -->
+    <Border Grid.RowSpan="2" Background="#0A0C10" BorderBrush="#1A1E26" BorderThickness="0,0,1,0">
+      <DockPanel Margin="16,24,16,18">
+        <StackPanel DockPanel.Dock="Top" Margin="8,0,0,30">
+          <TextBlock Text="DEFEAT" FontSize="28" FontWeight="Black" Foreground="#FF5A36"/>
+          <TextBlock Text="HAZARD" FontSize="28" FontWeight="Black" Margin="0,-10,0,0"/>
+          <TextBlock Text="MANAGER" Foreground="#5D6577" FontSize="11" FontWeight="Bold" Margin="2,2,0,0"/>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom" Margin="4,0">
+          <Border x:Name="ChipGame" CornerRadius="8" Padding="10,6" Margin="0,0,0,6"><TextBlock x:Name="ChipGameText" FontSize="12" FontWeight="SemiBold"/></Border>
+          <Border x:Name="ChipBuild" CornerRadius="8" Padding="10,6" Margin="0,0,0,6"><TextBlock x:Name="ChipBuildText" FontSize="12" FontWeight="SemiBold"/></Border>
+          <Border CornerRadius="8" Padding="10,6" Background="#151820" Margin="0,0,0,10"><TextBlock x:Name="ChipGpu" FontSize="12" Foreground="#AEB6C6" TextTrimming="CharacterEllipsis"/></Border>
+          <TextBlock x:Name="Version" Foreground="#4C5466" FontSize="11" Margin="4,0"/>
+        </StackPanel>
+        <StackPanel>
+          <RadioButton x:Name="NavHome" Style="{StaticResource Nav}" GroupName="nav" Content="Inicio" IsChecked="True"/>
+          <RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" GroupName="nav" Content="Ajustes"/>
+          <RadioButton x:Name="NavExp" Style="{StaticResource Nav}" GroupName="nav" Content="Experimentos"/>
+          <RadioButton x:Name="NavTools" Style="{StaticResource Nav}" GroupName="nav" Content="Herramientas"/>
+          <RadioButton x:Name="NavLog" Style="{StaticResource Nav}" GroupName="nav" Content="Consola"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Páginas -->
+    <Grid Grid.Column="1" Margin="32,26,24,8">
+      <ScrollViewer x:Name="PageHome" VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,8,0">
+          <TextBlock Style="{StaticResource H1}" Text="¿Cómo quieres jugar?"/>
+          <TextBlock Style="{StaticResource Sub}" Text="Un clic aplica el perfil. Después puedes retocarlo en Ajustes y Experimentos."/>
+          <UniformGrid x:Name="Presets" Columns="3"/>
+          <Grid Margin="0,8,8,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Border Background="#171A22" CornerRadius="12" Padding="18">
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="COPIA DEL JUEGO" Foreground="#8A93A6" FontSize="11" FontWeight="Bold"/>
+                  <TextBlock x:Name="GamePath" FontSize="13" Margin="0,8,0,3" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="GameInfo" Foreground="#8A93A6" FontSize="12"/>
+                </StackPanel>
+                <Button x:Name="BtnBrowse" Grid.Column="1" Style="{StaticResource Btn}" Content="Cambiar" VerticalAlignment="Center" Margin="10,0,0,0"/>
+              </Grid>
+            </Border>
+            <Border Grid.Column="2" Background="#171A22" CornerRadius="12" Padding="18">
+              <StackPanel>
+                <TextBlock Text="SE JUGARÁ CON" Foreground="#8A93A6" FontSize="11" FontWeight="Bold"/>
+                <TextBlock x:Name="SummaryName" FontSize="15" FontWeight="SemiBold" Margin="0,8,0,3" Foreground="#FF7A5C"/>
+                <TextBlock x:Name="Summary" FontSize="12" TextWrapping="Wrap" Foreground="#C9CFDC"/>
+              </StackPanel>
+            </Border>
+          </Grid>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer x:Name="PageSettings" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="0,0,8,0">
+          <TextBlock Style="{StaticResource H1}" Text="Ajustes"/>
+          <TextBlock Style="{StaticResource Sub}" Text="Lo mismo que el menú F1 del juego (se guarda en defeat-settings.txt)."/>
+          <TextBlock Style="{StaticResource Label}" Text="CONSOLA" Margin="0,0,0,8"/>
+          <WrapPanel x:Name="GrpConsole"/>
+          <TextBlock Style="{StaticResource Label}" Text="RESOLUCIÓN (SERIES X)"/>
+          <WrapPanel x:Name="GrpRes"/>
+          <TextBlock Style="{StaticResource Label}" Text="DLSS"/>
+          <WrapPanel x:Name="GrpDlss"/>
+          <TextBlock Style="{StaticResource Label}" Text="GENERACIÓN DE FRAMES"/>
+          <WrapPanel x:Name="GrpFg"/>
+          <TextBlock Style="{StaticResource Label}" Text="LÍMITE DE FPS"/>
+          <WrapPanel x:Name="GrpFps"/>
+          <TextBlock Style="{StaticResource Label}" Text="PANTALLA"/>
+          <CheckBox x:Name="ChkFpsLine" Style="{StaticResource Toggle}" Content="Contador de fps arriba" Margin="0,0,0,12"/>
+          <CheckBox x:Name="ChkFull" Style="{StaticResource Toggle}" Content="Pantalla completa sin bordes"/>
+          <Border Background="#151820" CornerRadius="10" Padding="14,10" Margin="0,20,0,0">
+            <TextBlock Foreground="#8A93A6" TextWrapping="Wrap" FontSize="12"
+                       Text="En Series S la escena va siempre a 720 con DLSS Calidad: los tamaños menores parpadean. La generación de frames baja los fps reales y gasta VRAM; 3x y 4x solo en RTX 50, y en RTX 30 se usa FSR 3 a 2x."/>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer x:Name="PageExp" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="0,0,8,0">
+          <TextBlock Style="{StaticResource H1}" Text="Experimentos"/>
+          <TextBlock Style="{StaticResource Sub}" Text="Interruptores en prueba (docs/experimentos.md). Apagados no cambian nada."/>
+          <StackPanel x:Name="ExpList"/>
+          <TextBlock Style="{StaticResource Label}" Text="OTROS INTERRUPTORES  (NOMBRE=valor, separados por espacios)"/>
+          <TextBox x:Name="Extra" Style="{StaticResource Box}" FontFamily="Consolas"/>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer x:Name="PageTools" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel Margin="0,0,8,0">
+          <TextBlock Style="{StaticResource H1}" Text="Herramientas"/>
+          <TextBlock Style="{StaticResource Sub}" Text="Logs de las partidas y descargas que se hacen una sola vez."/>
+          <TextBlock Style="{StaticResource Label}" Text="CARPETA DE PARTIDAS" Margin="0,0,0,8"/>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBox x:Name="RunsDir" Style="{StaticResource Box}"/>
+            <Button x:Name="BtnRuns" Grid.Column="1" Style="{StaticResource Btn}" Content="Elegir" Margin="8,0,0,0"/>
+          </Grid>
+          <TextBlock Style="{StaticResource Label}" Text="LOGS"/>
+          <WrapPanel>
+            <Button x:Name="BtnSaveLast" Style="{StaticResource Btn}" Content="Guardar el último log" Margin="0,0,8,8" Background="#2A1A17" BorderBrush="#FF5A36"/>
+            <Button x:Name="BtnOpenLast" Style="{StaticResource Btn}" Content="Abrir el último log" Margin="0,0,8,8"/>
+            <Button x:Name="BtnOpenRuns" Style="{StaticResource Btn}" Content="Abrir carpeta de partidas" Margin="0,0,8,8"/>
+            <Button x:Name="BtnOpenRepo" Style="{StaticResource Btn}" Content="Abrir carpeta de Defeat-Hazard" Margin="0,0,8,8"/>
+          </WrapPanel>
+          <TextBlock Style="{StaticResource Label}" Text="DESCARGAS (UNA VEZ)"/>
+          <WrapPanel>
+            <Button x:Name="BtnDlss" Style="{StaticResource Btn}" Content="DLSS de NVIDIA" Margin="0,0,8,8"/>
+            <Button x:Name="BtnFsr" Style="{StaticResource Btn}" Content="FSR 3 de AMD" Margin="0,0,8,8"/>
+            <Button x:Name="BtnAgility" Style="{StaticResource Btn}" Content="Direct3D 12 Agility (Windows 10)" Margin="0,0,8,8"/>
+          </WrapPanel>
+        </StackPanel>
+      </ScrollViewer>
+
+      <DockPanel x:Name="PageLog" Visibility="Collapsed">
+        <StackPanel DockPanel.Dock="Top">
+          <TextBlock Style="{StaticResource H1}" Text="Consola"/>
+          <TextBlock x:Name="TaskState" Style="{StaticResource Sub}" Text="Sin tareas en marcha."/>
+        </StackPanel>
+        <Border Background="#0A0C10" BorderBrush="#1E222C" BorderThickness="1" CornerRadius="10" Padding="4" Margin="0,0,8,0">
+          <TextBox x:Name="Output" Background="Transparent" Foreground="#C9D1E0" BorderThickness="0" IsReadOnly="True"
+                   FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                   TextWrapping="NoWrap" Padding="8"/>
+        </Border>
+      </DockPanel>
+    </Grid>
+
+    <!-- Barra de acciones -->
+    <Border Grid.Column="1" Grid.Row="1" Background="#0A0C10" BorderBrush="#1A1E26" BorderThickness="0,1,0,0" Padding="32,14">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+          <TextBlock x:Name="FootName" FontSize="14" FontWeight="SemiBold" Foreground="#FF7A5C"/>
+          <TextBlock x:Name="FootText" FontSize="12" Foreground="#8A93A6" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal">
+          <Button x:Name="BtnStop" Style="{StaticResource Btn}" Content="Parar" Margin="0,0,8,0" IsEnabled="False"/>
+          <Button x:Name="BtnBuild" Style="{StaticResource Btn}" Content="Compilar" Margin="0,0,8,0"/>
+          <Button x:Name="BtnPreload" Style="{StaticResource Btn}" Content="Precargar shaders" Margin="0,0,14,0"/>
+          <Button x:Name="BtnPlay" Style="{StaticResource Btn}" Padding="36,11" FontSize="15" Background="#FF5A36" BorderBrush="#FF7A5C" Foreground="#FFFFFF">
+            <StackPanel Orientation="Horizontal"><TextBlock Text="&#x25B6;" Margin="0,0,10,0"/><TextBlock Text="JUGAR" FontWeight="Bold"/></StackPanel>
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>
+'@
+
+$window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$ui = @{}
+foreach ($n in $xaml.SelectNodes('//*[@*[local-name()="Name"]]')) {
+    $name = $n.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')
+    if ($name) { $ui[$name] = $window.FindName($name) }
+}
+$bc = New-Object System.Windows.Media.BrushConverter
+function Brush([string]$hex) { $bc.ConvertFromString($hex) }
+
+# Grupos de opciones como píldoras: cada RadioButton lleva su valor en Tag.
+function Add-Pills($panel, [string]$group, $options) {
+    foreach ($o in $options) {
+        $r = New-Object System.Windows.Controls.RadioButton
+        $r.Style = $window.FindResource('Pill'); $r.GroupName = $group; $r.Content = $o[1]; $r.Tag = $o[0]
+        [void]$panel.Children.Add($r)
+    }
+}
+function Get-Pill($panel) { foreach ($r in $panel.Children) { if ($r.IsChecked) { return [string]$r.Tag } }; '' }
+function Set-Pill($panel, [string]$value) {
+    $hit = $false
+    foreach ($r in $panel.Children) { $r.IsChecked = ([string]$r.Tag -eq $value); if ($r.IsChecked) { $hit = $true } }
+    if (-not $hit -and $panel.Children.Count) { $panel.Children[0].IsChecked = $true }
 }
 
-function New-Combo([string[]]$items) {
-    $c = New-Object System.Windows.Forms.ComboBox
-    $c.DropDownStyle = 'DropDownList'; $c.Width = 330
-    [void]$c.Items.AddRange($items)
-    $c
-}
+Add-Pills $ui.GrpConsole 'console' @(@('x', 'Series X  ·  más nítido'), @('s', 'Series S  ·  más fluido'))
+Add-Pills $ui.GrpRes 'res' @(@('1440', '2560x1440 nativo'), @('1080to1440', '1080 escalado a 1440'), @('4k', '4K'))
+Add-Pills $ui.GrpDlss 'dlss' @(@('dlaa', 'DLAA'), @('quality', 'Calidad'), @('balanced', 'Equilibrado'), @('performance', 'Rendimiento'), @('off', 'Apagado'))
+Add-Pills $ui.GrpFg 'fg' @(@('0', 'Apagada'), @('2', '2x'), @('3', '3x  ·  RTX 50'), @('4', '4x  ·  RTX 50'))
+Add-Pills $ui.GrpFps 'fps' @(@('30', '30'), @('40', '40'), @('60', '60'), @('1000', 'Sin límite'))
 
-function New-Grid {
-    $g = New-Object System.Windows.Forms.TableLayoutPanel
-    $g.Dock = 'Fill'; $g.ColumnCount = 2; $g.Padding = New-Object System.Windows.Forms.Padding(10)
-    [void]$g.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', 230)))
-    [void]$g.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
-    $g
-}
-
-# Pestaña Juego
-$tabGame = New-Object System.Windows.Forms.TabPage; $tabGame.Text = 'Juego'
-$gGame = New-Grid
-$gamePath = New-Object System.Windows.Forms.TextBox; $gamePath.Width = 470; $gamePath.ReadOnly = $true
-$browse = New-Object System.Windows.Forms.Button; $browse.Text = 'Elegir game_scarlett_master.exe...'; $browse.AutoSize = $true
-$gameRow = New-Object System.Windows.Forms.FlowLayoutPanel; $gameRow.AutoSize = $true
-$gameRow.Controls.Add($gamePath); $gameRow.Controls.Add($browse)
-Add-Row $gGame 'Copia del juego (carpeta):' $gameRow
-$gameInfo = New-Object System.Windows.Forms.Label; $gameInfo.AutoSize = $true; $gameInfo.MaximumSize = New-Object System.Drawing.Size(560, 0)
-Add-Row $gGame '' $gameInfo
-$runsDir = New-Object System.Windows.Forms.TextBox; $runsDir.Width = 470
-$browseRuns = New-Object System.Windows.Forms.Button; $browseRuns.Text = 'Elegir...'; $browseRuns.AutoSize = $true
-$runsRow = New-Object System.Windows.Forms.FlowLayoutPanel; $runsRow.AutoSize = $true
-$runsRow.Controls.Add($runsDir); $runsRow.Controls.Add($browseRuns)
-Add-Row $gGame 'Carpeta de partidas (logs):' $runsRow
-$tabGame.Controls.Add($gGame)
-
-# Pestaña Configuración
-$tabCfg = New-Object System.Windows.Forms.TabPage; $tabCfg.Text = 'Configuración'
-$gCfg = New-Grid
-$console = New-Combo @('Series X', 'Series S (menos VRAM, más fps)')
-$res = New-Combo @('1440 (2560x1440 nativo)', '1080to1440 (escena a 1080, salida 1440)', '4k')
-$dlss = New-Combo @('quality', 'balanced', 'performance', 'dlaa', 'off')
-$fg = New-Combo @('Sin generación de frames', '2x', '3x (RTX 50)', '4x (RTX 50)')
-$fps = New-Object System.Windows.Forms.NumericUpDown; $fps.Minimum = 1; $fps.Maximum = 1000; $fps.Width = 100
-$fpsLine = New-Object System.Windows.Forms.CheckBox; $fpsLine.Text = 'Contador de fps en pantalla'; $fpsLine.AutoSize = $true
-$fullscreen = New-Object System.Windows.Forms.CheckBox; $fullscreen.Text = 'Pantalla completa'; $fullscreen.AutoSize = $true
-Add-Row $gCfg 'Perfil de consola:' $console
-Add-Row $gCfg 'Resolución (Series X):' $res
-Add-Row $gCfg 'DLSS:' $dlss
-Add-Row $gCfg 'Generación de frames:' $fg
-Add-Row $gCfg 'Límite de fps:' $fps
-Add-Row $gCfg '' $fpsLine
-Add-Row $gCfg '' $fullscreen
-$cfgNote = New-Object System.Windows.Forms.Label; $cfgNote.AutoSize = $true; $cfgNote.MaximumSize = New-Object System.Drawing.Size(560, 0)
-$cfgNote.Text = 'Se guarda en defeat-settings.txt, el mismo archivo que el menú F1 del juego. En Series S la escena va a 720 con DLSS Calidad. La generación de frames baja los fps reales y gasta VRAM.'
-Add-Row $gCfg '' $cfgNote
-$tabCfg.Controls.Add($gCfg)
-
-# Pestaña Experimentos
-$tabExp = New-Object System.Windows.Forms.TabPage; $tabExp.Text = 'Experimentos'
-$expPanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$expPanel.Dock = 'Fill'; $expPanel.FlowDirection = 'TopDown'; $expPanel.WrapContents = $false; $expPanel.AutoScroll = $true
-$expPanel.Padding = New-Object System.Windows.Forms.Padding(10)
+# Experimentos: interruptor, nombre, explicación e interruptores DEFEAT_*.
 $expBoxes = @{}
-foreach ($e in $experiments) {
-    $cb = New-Object System.Windows.Forms.CheckBox
-    $cb.Text = $e.Text; $cb.AutoSize = $true; $cb.Tag = $e.Key
-    $expBoxes[$e.Key] = $cb
-    $expPanel.Controls.Add($cb)
+foreach ($k in $experiments.Keys) {
+    $e = $experiments[$k]
+    $card = New-Object System.Windows.Controls.Border
+    $card.Background = Brush '#171A22'; $card.CornerRadius = 10; $card.Padding = '16,12'; $card.Margin = '0,0,0,8'
+    $cb = New-Object System.Windows.Controls.CheckBox
+    $cb.Style = $window.FindResource('Toggle'); $cb.Tag = $k
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = $e.Name; $t1.FontWeight = 'SemiBold'; $t1.FontSize = 14
+    $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = $e.Text; $t2.Foreground = Brush '#8A93A6'; $t2.TextWrapping = 'Wrap'; $t2.Margin = '0,2,0,0'
+    $t3 = New-Object System.Windows.Controls.TextBlock; $t3.Text = $e.Switches; $t3.Foreground = Brush '#4C5466'; $t3.FontFamily = 'Consolas'; $t3.FontSize = 11; $t3.TextWrapping = 'Wrap'; $t3.Margin = '0,4,0,0'
+    [void]$sp.Children.Add($t1); [void]$sp.Children.Add($t2); [void]$sp.Children.Add($t3)
+    $cb.Content = $sp
+    $card.Child = $cb
+    [void]$ui.ExpList.Children.Add($card)
+    $expBoxes[$k] = $cb
 }
-$extraLabel = New-Object System.Windows.Forms.Label
-$extraLabel.Text = 'Otros interruptores (NOMBRE=valor separados por espacios):'; $extraLabel.AutoSize = $true
-$extraLabel.Margin = New-Object System.Windows.Forms.Padding(3, 12, 3, 3)
-$extra = New-Object System.Windows.Forms.TextBox; $extra.Width = 780
-$expPanel.Controls.Add($extraLabel); $expPanel.Controls.Add($extra)
-$tabExp.Controls.Add($expPanel)
 
-# Pestaña Herramientas
-$tabTools = New-Object System.Windows.Forms.TabPage; $tabTools.Text = 'Herramientas'
-$toolsPanel = New-Object System.Windows.Forms.FlowLayoutPanel
-$toolsPanel.Dock = 'Fill'; $toolsPanel.Padding = New-Object System.Windows.Forms.Padding(10)
-function New-Tool([string]$text) {
-    $b = New-Object System.Windows.Forms.Button
-    $b.Text = $text; $b.AutoSize = $true; $b.Padding = New-Object System.Windows.Forms.Padding(6, 3, 6, 3)
-    $toolsPanel.Controls.Add($b)
-    $b
+# Tarjetas de perfil.
+$cardTemplate = @'
+<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
+  <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+          BorderThickness="1.5" CornerRadius="12" Padding="16,14">
+    <ContentPresenter/>
+  </Border>
+  <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#4A5263"/></Trigger>
+  </ControlTemplate.Triggers>
+</ControlTemplate>
+'@
+$cardSelected = @'
+<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
+  <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+          BorderThickness="1.5" CornerRadius="12" Padding="16,14">
+    <ContentPresenter/>
+  </Border>
+</ControlTemplate>
+'@
+$tplNormal = [Windows.Markup.XamlReader]::Parse($cardTemplate)
+$tplSelected = [Windows.Markup.XamlReader]::Parse($cardSelected)
+$presetCards = @{}
+foreach ($k in $presets.Keys) {
+    $p = $presets[$k]
+    $b = New-Object System.Windows.Controls.Button
+    $b.Tag = $k; $b.Cursor = 'Hand'; $b.Margin = '0,0,8,8'; $b.Template = $tplNormal
+    $b.HorizontalContentAlignment = 'Stretch'; $b.MinHeight = 132
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $top = New-Object System.Windows.Controls.DockPanel
+    $icon = New-Object System.Windows.Controls.TextBlock; $icon.Text = $p.Icon; $icon.FontSize = 22; $icon.Foreground = Brush '#FF5A36'
+    $badgeB = New-Object System.Windows.Controls.Border; $badgeB.CornerRadius = 8; $badgeB.Padding = '8,2'; $badgeB.Background = Brush '#232834'
+    $badgeB.HorizontalAlignment = 'Right'; $badgeB.VerticalAlignment = 'Center'
+    $badge = New-Object System.Windows.Controls.TextBlock; $badge.Text = $p.Badge; $badge.FontSize = 10; $badge.FontWeight = 'Bold'; $badge.Foreground = Brush '#AEB6C6'
+    $badgeB.Child = $badge
+    [System.Windows.Controls.DockPanel]::SetDock($badgeB, 'Right')
+    [void]$top.Children.Add($badgeB); [void]$top.Children.Add($icon)
+    $title = New-Object System.Windows.Controls.TextBlock; $title.Text = $p.Title; $title.FontSize = 16; $title.FontWeight = 'SemiBold'; $title.Margin = '0,10,0,4'; $title.Foreground = Brush '#E8EAF0'
+    $desc = New-Object System.Windows.Controls.TextBlock; $desc.Text = $p.Text; $desc.TextWrapping = 'Wrap'; $desc.Foreground = Brush '#8A93A6'; $desc.FontSize = 12
+    [void]$sp.Children.Add($top); [void]$sp.Children.Add($title); [void]$sp.Children.Add($desc)
+    $b.Content = $sp
+    [void]$ui.Presets.Children.Add($b)
+    $presetCards[$k] = @{ Button = $b; Badge = $badgeB; BadgeText = $badge }
 }
-$btnOpenLast = New-Tool 'Abrir el último log'
-$btnSaveLast = New-Tool 'Guardar el último log en la carpeta de partidas...'
-$btnOpenRuns = New-Tool 'Abrir la carpeta de partidas'
-$btnOpenRepo = New-Tool 'Abrir la carpeta de Defeat-Hazard'
-$btnDlss = New-Tool 'Descargar DLSS de NVIDIA (una vez)'
-$btnFsr = New-Tool 'Descargar FSR 3 de AMD (una vez)'
-$btnAgility = New-Tool 'Instalar Direct3D 12 Agility (Windows 10 / SM 6.6)'
-$tabTools.Controls.Add($toolsPanel)
 
-[void]$tabs.TabPages.Add($tabGame); [void]$tabs.TabPages.Add($tabCfg)
-[void]$tabs.TabPages.Add($tabExp); [void]$tabs.TabPages.Add($tabTools)
+# --- Estado ------------------------------------------------------------------------------------------------------
+$script:preset = ''
+$script:loading = $false
 
-# Botones principales
-function New-Main([string]$text, [System.Drawing.Color]$color) {
-    $b = New-Object System.Windows.Forms.Button
-    $b.Text = $text; $b.Width = 160; $b.Height = 34; $b.Font = $bold
-    $b.BackColor = $color; $b.FlatStyle = 'Flat'
-    $buttons.Controls.Add($b)
-    $b
+function Show-Preset {
+    foreach ($k in $presetCards.Keys) {
+        $c = $presetCards[$k]
+        $on = $k -eq $script:preset
+        $c.Button.Template = if ($on) { $tplSelected } else { $tplNormal }
+        $c.Button.Background = Brush $(if ($on) { '#221815' } else { '#171A22' })
+        $c.Button.BorderBrush = Brush $(if ($on) { '#FF5A36' } else { '#232834' })
+        $c.Badge.Background = Brush $(if ($on) { '#FF5A36' } else { '#232834' })
+        $c.BadgeText.Foreground = Brush $(if ($on) { '#FFFFFF' } else { '#AEB6C6' })
+    }
 }
-$btnSave = New-Main 'Guardar' ([System.Drawing.Color]::FromArgb(230, 230, 230))
-$btnBuild = New-Main 'Compilar' ([System.Drawing.Color]::FromArgb(200, 220, 245))
-$btnPreload = New-Main 'Precargar shaders' ([System.Drawing.Color]::FromArgb(245, 230, 190))
-$btnPlay = New-Main 'Jugar' ([System.Drawing.Color]::FromArgb(190, 235, 190))
-$btnStop = New-Main 'Parar tarea' ([System.Drawing.Color]::FromArgb(245, 200, 200))
-$btnStop.Enabled = $false
 
-$form.Controls.Add($output)
-$form.Controls.Add($buttons)
-$form.Controls.Add($tabs)
-$form.Controls.Add($status)
+function Get-Choice {
+    @{
+        Console = Get-Pill $ui.GrpConsole; Res = Get-Pill $ui.GrpRes; Dlss = Get-Pill $ui.GrpDlss; Fg = Get-Pill $ui.GrpFg; Fps = Get-Pill $ui.GrpFps
+        Exp = @($experiments.Keys | Where-Object { $expBoxes[$_].IsChecked })
+    }
+}
 
-# --- Cargar y guardar ------------------------------------------------------------------------------------------
+# El perfil que coincide con lo marcado, o '' (personalizado).
+function Find-Preset {
+    $c = Get-Choice
+    if ($ui.Extra.Text.Trim()) { return '' }
+    foreach ($k in $presets.Keys) {
+        $p = $presets[$k]
+        if ($c.Console -ne $p.Console -or $c.Dlss -ne $p.Dlss -or $c.Fg -ne $p.Fg -or $c.Fps -ne $p.Fps) { continue }
+        if ($p.Console -eq 'x' -and $c.Res -ne $p.Res) { continue }
+        if ((@($c.Exp | Sort-Object) -join ',') -ne (@($p.Exp | Sort-Object) -join ',')) { continue }
+        return $k
+    }
+    ''
+}
+
+function Update-Summary {
+    if ($script:loading) { return }
+    $c = Get-Choice
+    $script:preset = Find-Preset
+    Show-Preset
+    $resName = @{ '1440' = '2560x1440'; '1080to1440' = '1080 a 1440'; '4k' = '4K' }[$c.Res]
+    $console = if ($c.Console -eq 's') { 'Series S a 720' } else { "Series X a $resName" }
+    $dl = @{ dlaa = 'DLAA'; quality = 'DLSS Calidad'; balanced = 'DLSS Equilibrado'; performance = 'DLSS Rendimiento'; off = 'sin DLSS' }[$c.Dlss]
+    if ($c.Console -eq 's' -and $c.Dlss -ne 'off') { $dl = 'DLSS Calidad' }
+    $fgText = if ($c.Fg -eq '0') { 'sin generación de frames' } else { "generación de frames $($c.Fg)x" }
+    $fpsText = if ($c.Fps -eq '1000') { 'sin límite de fps' } else { "límite de $($c.Fps) fps" }
+    $exps = @($c.Exp | ForEach-Object { $experiments[$_].Name })
+    $ui.SummaryName.Text = if ($script:preset) { $presets[$script:preset].Title } else { 'Personalizado' }
+    $ui.FootName.Text = $ui.SummaryName.Text
+    $ui.FootText.Text = "$console  ·  $dl  ·  $fgText" + $(if ($exps.Count) { "  ·  $($exps.Count) experimento$(if ($exps.Count -gt 1) { 's' })" } else { '' })
+    $ui.Summary.Text = "$console  ·  $dl  ·  $fgText  ·  $fpsText" +
+        $(if ($exps.Count) { "`n" + ($exps -join '  ·  ') } else { '' }) +
+        $(if ($ui.Extra.Text.Trim()) { "`n" + $ui.Extra.Text.Trim() } else { '' })
+}
+
+function Apply-Preset([string]$k) {
+    $p = $presets[$k]
+    $script:loading = $true
+    Set-Pill $ui.GrpConsole $p.Console; Set-Pill $ui.GrpRes $p.Res; Set-Pill $ui.GrpDlss $p.Dlss; Set-Pill $ui.GrpFg $p.Fg; Set-Pill $ui.GrpFps $p.Fps
+    foreach ($e in $expBoxes.Keys) { $expBoxes[$e].IsChecked = $p.Exp -contains $e }
+    $ui.Extra.Text = ''
+    $script:loading = $false
+    Update-Summary
+    Save-All
+}
+
 function Load-All {
-    $gamePath.Text = Get-GameDir
+    $script:loading = $true
     $m = Read-Pairs $menuFile
-    $console.SelectedIndex = if ($m['DEFEAT_MENU_CONSOLE'] -eq 'series-s') { 1 } else { 0 }
-    $res.SelectedIndex = switch ($m['DEFEAT_MENU_RES']) { '1080to1440' { 1 } '4k' { 2 } default { 0 } }
-    $d = if ($m['DEFEAT_MENU_DLSS']) { $m['DEFEAT_MENU_DLSS'] } else { 'quality' }
-    $dlss.SelectedIndex = [Math]::Max(0, $dlss.Items.IndexOf($d))
-    $fg.SelectedIndex = switch ($m['DEFEAT_MENU_FRAMEGEN']) { '2' { 1 } '1' { 1 } '3' { 2 } '4' { 3 } default { 0 } }
-    $f = 1000; if ($m['DEFEAT_MENU_FPS'] -match '^\d+$') { $f = [Math]::Min(1000, [Math]::Max(1, [int]$m['DEFEAT_MENU_FPS'])) }
-    $fps.Value = $f
-    $fpsLine.Checked = $m['DEFEAT_FPS_LINE'] -eq '1'
-    $fullscreen.Checked = $m['DEFEAT_FULLSCREEN'] -eq '1'
+    Set-Pill $ui.GrpConsole $(if ($m['DEFEAT_MENU_CONSOLE'] -eq 'series-s') { 's' } else { 'x' })
+    Set-Pill $ui.GrpRes ([string]$m['DEFEAT_MENU_RES'])
+    Set-Pill $ui.GrpDlss $(if ($m['DEFEAT_MENU_DLSS']) { [string]$m['DEFEAT_MENU_DLSS'] } else { 'quality' })
+    $fgv = [string]$m['DEFEAT_MENU_FRAMEGEN']
+    Set-Pill $ui.GrpFg $(if ($fgv -eq '1') { '2' } elseif ($fgv) { $fgv } else { '0' })
+    $f = [string]$m['DEFEAT_MENU_FPS']
+    Set-Pill $ui.GrpFps $(if ($f -in '30', '40', '60') { $f } else { '1000' })
+    $ui.ChkFpsLine.IsChecked = $m['DEFEAT_FPS_LINE'] -eq '1'
+    $ui.ChkFull.IsChecked = $m['DEFEAT_FULLSCREEN'] -eq '1'
     $me = Read-Pairs $mine
     $on = @(([string]$me['EXPERIMENTS']) -split ',' | Where-Object { $_ })
-    foreach ($k in $expBoxes.Keys) { $expBoxes[$k].Checked = $on -contains $k }
-    $extra.Text = [string]$me['EXTRA']
-    $runsDir.Text = if ($me['RUNS_DIR']) { $me['RUNS_DIR'] } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'RunsGTA' }
+    foreach ($k in $expBoxes.Keys) { $expBoxes[$k].IsChecked = $on -contains $k }
+    $ui.Extra.Text = [string]$me['EXTRA']
+    $ui.RunsDir.Text = if ($me['RUNS_DIR']) { $me['RUNS_DIR'] } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'RunsGTA' }
+    $script:loading = $false
+    Update-Summary
 }
 
 function Save-All {
+    $c = Get-Choice
     $m = [ordered]@{}
-    $m['DEFEAT_MENU_CONSOLE'] = if ($console.SelectedIndex -eq 1) { 'series-s' } else { 'series-x' }
-    $m['DEFEAT_MENU_RES'] = @('1440', '1080to1440', '4k')[$res.SelectedIndex]
-    $m['DEFEAT_MENU_DLSS'] = [string]$dlss.SelectedItem
-    $m['DEFEAT_MENU_FRAMEGEN'] = @('0', '2', '3', '4')[$fg.SelectedIndex]
-    $m['DEFEAT_MENU_FPS'] = [string][int]$fps.Value
-    $m['DEFEAT_FPS_LINE'] = if ($fpsLine.Checked) { '1' } else { '' }
-    $m['DEFEAT_FULLSCREEN'] = if ($fullscreen.Checked) { '1' } else { '' }
+    $m['DEFEAT_MENU_CONSOLE'] = if ($c.Console -eq 's') { 'series-s' } else { 'series-x' }
+    $m['DEFEAT_MENU_RES'] = $c.Res
+    $m['DEFEAT_MENU_DLSS'] = $c.Dlss
+    $m['DEFEAT_MENU_FRAMEGEN'] = $c.Fg
+    $m['DEFEAT_MENU_FPS'] = $c.Fps
+    $m['DEFEAT_FPS_LINE'] = if ($ui.ChkFpsLine.IsChecked) { '1' } else { '' }
+    $m['DEFEAT_FULLSCREEN'] = if ($ui.ChkFull.IsChecked) { '1' } else { '' }
     Write-Pairs $menuFile $m '# Saved by the F1 menu; applied over the play settings at every start (an empty value: unset).'
     $me = [ordered]@{}
-    $me['EXPERIMENTS'] = (@($expBoxes.Keys | Where-Object { $expBoxes[$_].Checked } | Sort-Object) -join ',')
-    $me['EXTRA'] = $extra.Text.Trim()
-    $me['RUNS_DIR'] = $runsDir.Text.Trim()
-    Write-Pairs $mine $me '# Defeat-Hazard Manager: experimentos marcados, interruptores extra y carpeta de partidas.'
+    $me['PRESET'] = $script:preset
+    $me['EXPERIMENTS'] = (@($c.Exp | Sort-Object) -join ',')
+    $me['EXTRA'] = $ui.Extra.Text.Trim()
+    $me['RUNS_DIR'] = $ui.RunsDir.Text.Trim()
+    Write-Pairs $mine $me '# Defeat-Hazard Manager: perfil, experimentos, interruptores extra y carpeta de partidas.'
 }
 
 # Los interruptores que van a -More: los de los experimentos marcados y los extra.
 function Get-More {
     $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($e in $experiments) { if ($expBoxes[$e.Key].Checked) { $parts.Add($e.Switches) } }
-    if ($extra.Text.Trim()) { $parts.Add($extra.Text.Trim()) }
+    foreach ($k in $experiments.Keys) { if ($expBoxes[$k].IsChecked) { $parts.Add($experiments[$k].Switches) } }
+    if ($ui.Extra.Text.Trim()) { $parts.Add($ui.Extra.Text.Trim()) }
     ($parts -join ' ').Trim()
 }
 
@@ -286,38 +645,57 @@ function Get-LaunchArgs([string[]]$flags) {
     ($a -join ' ').Trim()
 }
 
-function Get-PlayArgs([string[]]$flags) {
-    "-NoProfile -ExecutionPolicy Bypass -File `"$play`" " + (Get-LaunchArgs $flags)
+function Set-Chip($border, $text, [string]$label, [bool]$ok) {
+    $text.Text = $label
+    $border.Background = Brush $(if ($ok) { '#13241A' } else { '#2B1618' })
+    $text.Foreground = Brush $(if ($ok) { '#5BD68A' } else { '#FF6B6B' })
 }
 
+$gpu = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA|AMD|Radeon|Intel' } |
+    Select-Object -First 1 -ExpandProperty Name)
 function Update-Status {
-    $dir = $gamePath.Text
-    $gameOk = $dir -and (Test-Path -LiteralPath (Join-Path $dir 'game_scarlett_master.exe'))
-    $built = if (Test-Path -LiteralPath $exe) { 'compilado ' + (Get-Item -LiteralPath $exe).LastWriteTime.ToString('dd/MM HH:mm') } else { 'sin compilar' }
-    $head = try { (git -C $repo log -1 --format='%h %s' 2>$null) } catch { '' }
-    $gpu = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA|AMD|Radeon|Intel' } | Select-Object -First 1 -ExpandProperty Name)
-    $status.Text = "Juego: $(if ($gameOk) { 'encontrado' } else { 'NO encontrado' })   |   defeat-hazard.exe: $built   |   $gpu`r`n$head"
-    $status.ForeColor = if ($gameOk) { [System.Drawing.Color]::FromArgb(20, 90, 20) } else { [System.Drawing.Color]::FromArgb(160, 30, 30) }
-    $gameInfo.Text = if ($gameOk) { 'game_scarlett_master.exe está en esa carpeta. Se guarda en defeat.toml.' }
-        elseif ($dir) { 'En esa carpeta no está game_scarlett_master.exe.' }
-        else { 'Elige el game_scarlett_master.exe de tu copia del juego.' }
+    $dir = Get-GameDir
+    $gameOk = [bool]($dir -and (Test-Path -LiteralPath (Join-Path $dir 'game_scarlett_master.exe')))
+    $ui.GamePath.Text = if ($dir) { $dir } else { 'Sin elegir' }
+    $ui.GameInfo.Text = if ($gameOk) { 'game_scarlett_master.exe encontrado' } elseif ($dir) { 'En esa carpeta no está game_scarlett_master.exe' } else { 'Elige el game_scarlett_master.exe de tu copia' }
+    $dot = [string][char]0x25CF
+    Set-Chip $ui.ChipGame $ui.ChipGameText $(if ($gameOk) { "$dot  Juego listo" } else { "$dot  Falta el juego" }) $gameOk
+    $built = Test-Path -LiteralPath $exe
+    Set-Chip $ui.ChipBuild $ui.ChipBuildText $(if ($built) { "$dot  Compilado  " + (Get-Item -LiteralPath $exe).LastWriteTime.ToString('dd/MM HH:mm') } else { "$dot  Sin compilar" }) $built
+    $ui.ChipGpu.Text = if ($gpu) { $gpu } else { 'GPU desconocida' }
+    $ui.Version.Text = try { 'versión ' + [string](git -C $repo log -1 --format='%h  ·  %cd' --date='format:%d/%m %H:%M' 2>$null) } catch { '' }
 }
 
-# --- Tareas en segundo plano: su salida va a un archivo que la ventana va leyendo -----------------------------
+# --- Navegación ----------------------------------------------------------------------------------------------------
+$pages = [ordered]@{ NavHome = 'PageHome'; NavSettings = 'PageSettings'; NavExp = 'PageExp'; NavTools = 'PageTools'; NavLog = 'PageLog' }
+function Show-Page([string]$nav) {
+    foreach ($k in $pages.Keys) { $ui[$pages[$k]].Visibility = if ($k -eq $nav) { 'Visible' } else { 'Collapsed' } }
+    if (-not $ui[$nav].IsChecked) { $ui[$nav].IsChecked = $true }
+}
+foreach ($k in $pages.Keys) { $ui[$k].Add_Checked({ param($s, $e) Show-Page $s.Name }) }
+
+# --- Tareas en segundo plano: su salida va a un archivo que la ventana va leyendo -----------------------------------
 $script:task = $null
 $script:taskLog = $null
 $script:taskPos = 0
 $script:taskName = ''
-$timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 300
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(300)
+$rule = ([string][char]0x2501) * 3
 
 function Write-Out([string]$text) {
-    $output.AppendText(($text -replace "`r?`n", "`r`n"))
+    $ui.Output.AppendText(($text -replace "`r?`n", "`r`n"))
+    $ui.Output.ScrollToEnd()
+}
+
+function Set-Busy([bool]$busy) {
+    foreach ($b in 'BtnBuild', 'BtnPreload', 'BtnPlay') { $ui[$b].IsEnabled = -not $busy }
+    $ui.BtnStop.IsEnabled = $busy
 }
 
 function Start-Task([string]$name, [string]$file, [string]$arguments) {
     if ($script:task -and -not $script:task.HasExited) {
-        [void][System.Windows.Forms.MessageBox]::Show('Ya hay una tarea en marcha.', 'Defeat-Hazard Manager')
+        [void][System.Windows.MessageBox]::Show('Ya hay una tarea en marcha.', 'Defeat-Hazard Manager')
         return
     }
     $script:taskLog = Join-Path $dataDir ("manager-{0}.log" -f ($name -replace '\W', ''))
@@ -325,10 +703,11 @@ function Start-Task([string]$name, [string]$file, [string]$arguments) {
     $script:taskPos = 0
     $script:taskName = $name
     $cmd = "`"$file`" $arguments > `"$($script:taskLog)`" 2>&1"
-    Write-Out "`r`n=== $name ===`r`n"
+    Write-Out "`r`n$rule $name $rule`r`n"
     $script:task = Start-Process -FilePath 'cmd.exe' -ArgumentList '/d', '/s', '/c', "`"$cmd`"" -WorkingDirectory $repo -WindowStyle Hidden -PassThru
-    foreach ($b in $btnBuild, $btnPreload, $btnPlay) { $b.Enabled = $false }
-    $btnStop.Enabled = $true
+    $ui.TaskState.Text = "$name en marcha..."
+    Set-Busy $true
+    Show-Page 'NavLog'
     $timer.Start()
 }
 
@@ -341,8 +720,7 @@ function Read-TaskOutput {
             $buf = New-Object byte[] ($fs.Length - $script:taskPos)
             $n = $fs.Read($buf, 0, $buf.Length)
             $script:taskPos += $n
-            $text = [Text.Encoding]::UTF8.GetString($buf, 0, $n) -replace '\x1b\[[0-9;]*m', ''
-            Write-Out $text
+            Write-Out ([Text.Encoding]::UTF8.GetString($buf, 0, $n) -replace '\x1b\[[0-9;]*m', '')
         }
     } finally { $fs.Dispose() }
 }
@@ -353,101 +731,107 @@ $timer.Add_Tick({
         $timer.Stop()
         Read-TaskOutput
         $code = $script:task.ExitCode
-        Write-Out "`r`n=== $($script:taskName): terminado (código $code) ===`r`n"
-        foreach ($b in $btnBuild, $btnPreload, $btnPlay) { $b.Enabled = $true }
-        $btnStop.Enabled = $false
+        $verdict = if ($code -eq 0) { 'hecho' } else { "falló (código $code)" }
+        Write-Out "`r`n$rule $($script:taskName): $verdict $rule`r`n"
+        $ui.TaskState.Text = "$($script:taskName): $verdict." + $(if ($code -ne 0) { ' Mira las últimas líneas.' } else { '' })
+        Set-Busy $false
         $script:task = $null
         Update-Status
     }
 })
 
-# --- Acciones ---------------------------------------------------------------------------------------------------
-$browse.Add_Click({
-    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+# --- Acciones -------------------------------------------------------------------------------------------------------
+foreach ($k in $presetCards.Keys) { $presetCards[$k].Button.Add_Click({ param($s, $e) Apply-Preset ([string]$s.Tag) }) }
+foreach ($g in 'GrpConsole', 'GrpRes', 'GrpDlss', 'GrpFg', 'GrpFps') {
+    foreach ($r in $ui[$g].Children) { $r.Add_Checked({ Update-Summary }) }
+}
+foreach ($k in $expBoxes.Keys) { $expBoxes[$k].Add_Checked({ Update-Summary }); $expBoxes[$k].Add_Unchecked({ Update-Summary }) }
+$ui.Extra.Add_TextChanged({ Update-Summary })
+
+$ui.BtnBrowse.Add_Click({
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
     $dlg.Title = 'El ejecutable del juego (game_scarlett_master.exe)'
     $dlg.Filter = 'game_scarlett_master.exe|game_scarlett_master.exe|Ejecutables (*.exe)|*.exe'
-    if ($gamePath.Text -and (Test-Path -LiteralPath $gamePath.Text)) { $dlg.InitialDirectory = $gamePath.Text }
-    if ($dlg.ShowDialog($form) -eq 'OK') {
+    $cur = Get-GameDir
+    if ($cur -and (Test-Path -LiteralPath $cur)) { $dlg.InitialDirectory = $cur }
+    if ($dlg.ShowDialog($window)) {
         $dir = Split-Path -Parent $dlg.FileName
         if ($dir.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase)) {
-            [void][System.Windows.Forms.MessageBox]::Show('La copia del juego tiene que estar fuera de la carpeta de Defeat-Hazard (nada del juego entra en el repositorio).', 'Defeat-Hazard Manager')
+            [void][System.Windows.MessageBox]::Show('La copia del juego tiene que estar fuera de la carpeta de Defeat-Hazard: nada del juego entra en el repositorio.', 'Defeat-Hazard Manager')
             return
         }
-        $gamePath.Text = $dir
         Set-GameDir $dir
         Update-Status
     }
 })
 
-$browseRuns.Add_Click({
+$ui.BtnRuns.Add_Click({
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
     $dlg.Description = 'Carpeta donde guardar los logs de las partidas'
-    if ($dlg.ShowDialog($form) -eq 'OK') { $runsDir.Text = $dlg.SelectedPath }
+    if ($dlg.ShowDialog() -eq 'OK') { $ui.RunsDir.Text = $dlg.SelectedPath; Save-All }
 })
 
-$btnSave.Add_Click({ Save-All; Write-Out "Guardado: defeat-settings.txt y defeat-manager.txt.`r`n" })
-
-$btnBuild.Add_Click({
+$ui.BtnBuild.Add_Click({
     Save-All
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-        [void][System.Windows.Forms.MessageBox]::Show('No se encuentra cargo: instala Rust (ver README).', 'Defeat-Hazard Manager')
+        [void][System.Windows.MessageBox]::Show('No se encuentra cargo: instala Rust (ver README).', 'Defeat-Hazard Manager')
         return
     }
     Start-Task 'Compilar' 'cargo' 'build --release --locked -p defeat-hazard'
 })
 
-$btnPreload.Add_Click({
+$ui.BtnPreload.Add_Click({
     Save-All
-    if (-not $gamePath.Text) { [void][System.Windows.Forms.MessageBox]::Show('Primero elige la copia del juego.', 'Defeat-Hazard Manager'); return }
-    Start-Task 'Precargar shaders' 'powershell.exe' (Get-PlayArgs @('-PreloadOnly'))
+    if (-not (Get-GameDir)) { [void][System.Windows.MessageBox]::Show('Primero elige la copia del juego (Inicio).', 'Defeat-Hazard Manager'); return }
+    Start-Task 'Precargar shaders' 'powershell.exe' ("-NoProfile -ExecutionPolicy Bypass -File `"$play`" " + (Get-LaunchArgs @('-PreloadOnly')))
 })
 
-$btnPlay.Add_Click({
+$ui.BtnPlay.Add_Click({
     Save-All
-    if (-not $gamePath.Text) { [void][System.Windows.Forms.MessageBox]::Show('Primero elige la copia del juego.', 'Defeat-Hazard Manager'); return }
-    # En su propia ventana, por Defeat-Hazard.cmd: ahí se ven sus líneas, se cierra con el juego y se
-    # queda abierta si algo falla.
+    if (-not (Get-GameDir)) { [void][System.Windows.MessageBox]::Show('Primero elige la copia del juego (Inicio).', 'Defeat-Hazard Manager'); return }
+    # En su propia ventana, por Defeat-Hazard.cmd: ahí se ven sus líneas, se cierra con el juego y se queda
+    # abierta si algo falla.
     $launcher = Join-Path $repo 'Defeat-Hazard.cmd'
     $arguments = Get-LaunchArgs @()
-    Write-Out "`r`n=== Jugar ===`r`nDefeat-Hazard.cmd $arguments`r`n"
+    Write-Out "`r`n$rule Jugar $rule`r`nDefeat-Hazard.cmd $arguments`r`n"
     Start-Process -FilePath 'cmd.exe' -ArgumentList '/d', '/s', '/c', "`"`"$launcher`" $arguments`"" -WorkingDirectory $repo | Out-Null
 })
 
-$btnStop.Add_Click({
+$ui.BtnStop.Add_Click({
     if ($script:task -and -not $script:task.HasExited) {
-        # El árbol entero: cmd, cargo o powershell y lo que hayan arrancado.
         & taskkill.exe /PID $script:task.Id /T /F | Out-Null
         Write-Out "`r`n(parado)`r`n"
     }
 })
 
-$btnOpenLast.Add_Click({ if (Test-Path -LiteralPath $lastRun) { Start-Process notepad.exe -ArgumentList "`"$lastRun`"" } else { Write-Out "Todavía no hay last-run.log.`r`n" } })
+$ui.BtnOpenLast.Add_Click({ if (Test-Path -LiteralPath $lastRun) { Start-Process notepad.exe -ArgumentList "`"$lastRun`"" } else { [void][System.Windows.MessageBox]::Show('Todavía no hay last-run.log.', 'Defeat-Hazard Manager') } })
 
-$btnSaveLast.Add_Click({
-    if (-not (Test-Path -LiteralPath $lastRun)) { Write-Out "Todavía no hay last-run.log.`r`n"; return }
-    $dir = $runsDir.Text.Trim()
-    if (-not $dir) { Write-Out "Elige antes la carpeta de partidas (pestaña Juego).`r`n"; return }
+$ui.BtnSaveLast.Add_Click({
+    if (-not (Test-Path -LiteralPath $lastRun)) { [void][System.Windows.MessageBox]::Show('Todavía no hay last-run.log.', 'Defeat-Hazard Manager'); return }
+    $dir = $ui.RunsDir.Text.Trim()
+    if (-not $dir) { [void][System.Windows.MessageBox]::Show('Elige antes la carpeta de partidas.', 'Defeat-Hazard Manager'); return }
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $dlg = New-Object System.Windows.Forms.SaveFileDialog
-    $dlg.InitialDirectory = $dir; $dlg.Filter = 'Log (*.log)|*.log'; $dlg.FileName = 'run_1_.log'
-    if ($dlg.ShowDialog($form) -eq 'OK') {
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.InitialDirectory = $dir; $dlg.Filter = 'Log (*.log)|*.log'
+    $dlg.FileName = 'run_1_' + $(if ($script:preset) { $script:preset } else { 'personalizado' }) + '.log'
+    if ($dlg.ShowDialog($window)) {
         Copy-Item -LiteralPath $lastRun -Destination $dlg.FileName -Force
         Write-Out "Guardado: $($dlg.FileName)`r`n"
+        [void][System.Windows.MessageBox]::Show("Guardado en:`n$($dlg.FileName)", 'Defeat-Hazard Manager')
     }
 })
 
-$btnOpenRuns.Add_Click({ $d = $runsDir.Text.Trim(); if ($d) { New-Item -ItemType Directory -Force $d | Out-Null; Start-Process explorer.exe -ArgumentList "`"$d`"" } })
-$btnOpenRepo.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$repo`"" })
-$btnDlss.Add_Click({ Start-Process -FilePath (Join-Path $repo 'Get-NVIDIA-DLSS.cmd') -WorkingDirectory $repo })
-$btnFsr.Add_Click({ Start-Process -FilePath (Join-Path $repo 'Get-AMD-FSR.cmd') -WorkingDirectory $repo })
-$btnAgility.Add_Click({
-    Start-Task 'Instalar Agility' 'powershell.exe' ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $PSScriptRoot 'get-d3d12.ps1'))
-})
+$ui.BtnOpenRuns.Add_Click({ $d = $ui.RunsDir.Text.Trim(); if ($d) { New-Item -ItemType Directory -Force $d | Out-Null; Start-Process explorer.exe -ArgumentList "`"$d`"" } })
+$ui.BtnOpenRepo.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$repo`"" })
+$ui.BtnDlss.Add_Click({ Start-Process -FilePath (Join-Path $repo 'Get-NVIDIA-DLSS.cmd') -WorkingDirectory $repo })
+$ui.BtnFsr.Add_Click({ Start-Process -FilePath (Join-Path $repo 'Get-AMD-FSR.cmd') -WorkingDirectory $repo })
+$ui.BtnAgility.Add_Click({ Start-Task 'Instalar Agility' 'powershell.exe' ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $PSScriptRoot 'get-d3d12.ps1')) })
 
-$form.Add_FormClosing({
+$window.Add_Closing({
+    param($s, $e)
     if ($script:task -and -not $script:task.HasExited) {
-        $r = [System.Windows.Forms.MessageBox]::Show('Hay una tarea en marcha. ¿Pararla y salir?', 'Defeat-Hazard Manager', 'YesNo')
-        if ($r -ne 'Yes') { $_.Cancel = $true; return }
+        $r = [System.Windows.MessageBox]::Show('Hay una tarea en marcha. ¿Pararla y salir?', 'Defeat-Hazard Manager', 'YesNo')
+        if ($r -ne 'Yes') { $e.Cancel = $true; return }
         & taskkill.exe /PID $script:task.Id /T /F | Out-Null
     }
     Save-All
@@ -455,5 +839,25 @@ $form.Add_FormClosing({
 
 Load-All
 Update-Status
-Write-Out "Defeat-Hazard Manager. Repositorio: $repo`r`n"
-[void]$form.ShowDialog()
+Write-Out "Defeat-Hazard Manager  ·  $repo`r`n"
+
+if ($shot) {
+    # Dibuja la ventana (en la página DEFEAT_MANAGER_PAGE) en un PNG y se cierra.
+    $window.Add_ContentRendered({
+        if ($env:DEFEAT_MANAGER_PAGE) { Show-Page $env:DEFEAT_MANAGER_PAGE }
+        if ($env:DEFEAT_MANAGER_PRESET) { $script:loading = $false; Apply-Preset $env:DEFEAT_MANAGER_PRESET }
+        $window.UpdateLayout()
+        $window.Dispatcher.Invoke([Action] {}, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        $content = $window.Content
+        $w = [int]$content.ActualWidth; $h = [int]$content.ActualHeight
+        $bmp = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($w, $h, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+        $bg = New-Object System.Windows.Media.DrawingVisual
+        $dc = $bg.RenderOpen(); $dc.DrawRectangle((Brush '#0E1015'), $null, (New-Object System.Windows.Rect(0, 0, $w, $h))); $dc.Close()
+        $bmp.Render($bg); $bmp.Render($content)
+        $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+        $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+        $fs = [IO.File]::Create($shot); $enc.Save($fs); $fs.Dispose()
+        $window.Close()
+    })
+}
+[void]$window.ShowDialog()
