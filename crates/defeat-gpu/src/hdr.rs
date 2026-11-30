@@ -139,3 +139,30 @@ mod tests {
         assert!((value - f64::from(white_nits()) / 80.0).abs() < 0.01);
     }
 }
+
+/// `cargo test -p defeat-gpu --lib hdr::rebar -- --ignored --nocapture`: whether this PC's card
+/// takes GPU upload heaps (memory of the card the CPU writes directly, which needs Resizable
+/// BAR): the ground for keeping title memory written by the CPU in the card's memory.
+#[cfg(all(test, windows))]
+mod rebar {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+    use windows::Win32::Graphics::Direct3D12::*;
+
+    #[test]
+    #[ignore]
+    fn this_pc() {
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation and a feature query.
+        unsafe {
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let mut o16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+            let asked = device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut o16).cast(),
+                size_of_val(&o16) as u32,
+            );
+            println!("OPTIONS16 asked: {asked:?}; GPU upload heaps: {}", o16.GPUUploadHeapSupported.as_bool());
+        }
+    }
+}
