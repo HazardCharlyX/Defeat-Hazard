@@ -2517,6 +2517,25 @@ fn scratch_wb() -> bool {
     *ON.get_or_init(|| std::env::var_os("DEFEAT_SCRATCH_WB").is_some_and(|v| v == "1"))
 }
 
+/// Whether scratch chunks (the constants, draw arguments and other bytes our lists put for the
+/// card to read where they are) are made in the card's memory the CPU writes directly (a GPU
+/// upload heap, which needs Resizable BAR), not in the PC's upload memory
+/// (`DEFEAT_SCRATCH_VRAM=1`; off by default; a card without such heaps: as before). Shaders read
+/// those bytes in place, many times a frame: from the PC's memory each read crosses PCIe. Series S
+/// measured 6.5-8 GB/s up PCIe with ~2 GB/s of it what we send (run_S_sinport); some 100 MB of
+/// scratch chunks are in use. The CPU writes them write-combined either way.
+fn scratch_vram(host: &Host) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("DEFEAT_SCRATCH_VRAM").is_some_and(|v| v == "1");
+        let can = asked && host.gpu_upload_heaps();
+        if asked {
+            tracing::info!(can, "scratch chunks in the card's memory (DEFEAT_SCRATCH_VRAM=1): GPU upload heaps {}", if can { "taken" } else { "not offered by this card or driver (Resizable BAR off?): upload memory as before" });
+        }
+        can
+    })
+}
+
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 /// `wb` requests CPU write-back (`L0`) memory for hot pooled scratch chunks;
 /// streaming callers (`plane_upload`) pass `false` so they stay write-combined
@@ -2530,7 +2549,10 @@ fn take_chunk(host: &Host, size: u64, wb: bool) -> Option<Chunk> {
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
         return Some(chunk);
     }
-    let (buffer, data, actual_wb) = host.upload_buffer_maybe_wb(size, wb)?;
+    let (buffer, data, actual_wb) = match (!wb && scratch_vram(host)).then(|| host.gpu_upload_buffer(size)).flatten() {
+        Some((buffer, data)) => (buffer, data, false),
+        None => host.upload_buffer_maybe_wb(size, wb)?,
+    };
     name(&buffer, || "list scratch".into());
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -10810,6 +10832,51 @@ impl Host {
                 tracing::warn!(error = %e, size, "no read-back buffer");
                 None
             }
+        }
+    }
+
+    /// Whether the card takes GPU upload heaps (`D3D12_OPTIONS16`): memory of the card the CPU
+    /// writes through a mapping, which needs Resizable BAR.
+    pub(crate) fn gpu_upload_heaps(&self) -> bool {
+        static CAN: OnceLock<bool> = OnceLock::new();
+        *CAN.get_or_init(|| {
+            let mut o16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+            // SAFETY: an OPTIONS16-sized answer.
+            let asked = unsafe {
+                self.device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut o16).cast(), size_of_val(&o16) as u32)
+            };
+            asked.is_ok() && o16.GPUUploadHeapSupported.as_bool()
+        })
+    }
+
+    /// A buffer of `size` bytes in a GPU upload heap (the card's memory, written by the CPU
+    /// through the mapping it returns: write-combined, never to be read by the CPU).
+    pub(crate) fn gpu_upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size.max(1),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: plain resource creation and a persistent mapping of it.
+        unsafe {
+            if let Err(e) = self.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, None, &mut buffer) {
+                tracing::warn!(error = %e, size, "no GPU upload buffer");
+                return None;
+            }
+            let buffer = buffer?;
+            let mut data = std::ptr::null_mut();
+            buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut data)).ok()?;
+            Some((buffer, data.cast()))
         }
     }
 

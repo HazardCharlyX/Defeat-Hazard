@@ -163,6 +163,25 @@ mod rebar {
                 size_of_val(&o16) as u32,
             );
             println!("OPTIONS16 asked: {asked:?}; GPU upload heaps: {}", o16.GPUUploadHeapSupported.as_bool());
+            // As `Host::gpu_upload_buffer` makes them: committed, GENERIC_READ, mapped, written.
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: 4 << 20,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let mut buffer: Option<ID3D12Resource> = None;
+            device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, None, &mut buffer).unwrap();
+            let buffer = buffer.unwrap();
+            let mut data = std::ptr::null_mut();
+            buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut data)).unwrap();
+            std::ptr::write_bytes(data.cast::<u8>(), 0x5a, 4 << 20);
+            println!("GPU upload buffer of 4 MiB made, mapped and written at {:#x}", buffer.GetGPUVirtualAddress());
         }
     }
 }
