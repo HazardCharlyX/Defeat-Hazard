@@ -21,11 +21,11 @@ fn shadow_lift() -> f32 {
 }
 
 const SOURCE: &str = r#"
-#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=1, b0, visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=2, b0, visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
-cbuffer Settings : register(b0) { float shadow_lift; };
+cbuffer Settings : register(b0) { float shadow_lift; uint hdr_first; };
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
 V vs(uint id : SV_VertexID) {
@@ -47,6 +47,38 @@ float clean1(float x) {
 float3 clean(float3 x) {
     return float3(clean1(x.r), clean1(x.g), clean1(x.b));
 }
+#if HDR
+// HDR (`crate::hdr`): one plane is the scene in HDR10 (ST 2084, BT.2020), the other the
+// interface in SDR (sRGB, BT.709, premultiplied alpha), as the console's display gets them; the
+// interface goes over the scene at paper white (203 nits), as that display puts it, and the
+// result out in HDR10. `hdr_first`: the scene is the first plane (else the second).
+float3 pq_to_nits(float3 n) {
+    const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+    float3 p = pow(saturate(n), 1.0 / m2);
+    return 10000.0 * pow(max(p - c1, 0.0) / (c2 - c3 * p), 1.0 / m1);
+}
+float3 nits_to_pq(float3 nits) {
+    const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+    float3 y = pow(saturate(nits / 10000.0), m1);
+    return pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
+}
+float3 srgb_to_linear(float3 c) {
+    c = saturate(c);
+    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+float4 ps(V v) : SV_Target {
+    float4 a = scene.SampleLevel(smooth_, v.uv, 0);
+    float4 b = over.SampleLevel(smooth_, v.uv, 0);
+    float4 hdr = hdr_first != 0 ? a : b;
+    float4 ui = hdr_first != 0 ? b : a;
+    float3 s = pq_to_nits(hdr.rgb);
+    // BT.709 to BT.2020 primaries.
+    const float3x3 to2020 = float3x3(0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956);
+    float3 u = mul(to2020, srgb_to_linear(ui.rgb)) * 203.0;
+    float alpha = clean1(ui.a);
+    return float4(nits_to_pq(u + s * (1 - alpha)), 1);
+}
+#else
 float4 ps(V v) : SV_Target {
     float4 s = scene.SampleLevel(smooth_, v.uv, 0);
     // Preserve bright and saturated highlights. The overlay is blended only
@@ -56,6 +88,7 @@ float4 ps(V v) : SV_Target {
     float4 o = over.SampleLevel(smooth_, v.uv, 0);
     return float4(clean(o.rgb + s.rgb * (1 - clean1(o.a))), 1);
 }
+#endif
 "#;
 
 /// Whether the composer's clamp keeps a NaN from coming out black
@@ -71,14 +104,17 @@ pub(crate) struct Composer {
     views: Vec<ID3D12DescriptorHeap>,
     step: u32,
     shadow_lift: f32,
+    /// HDR10 out of an HDR10 scene plane and an SDR interface plane (`crate::hdr`); which of the
+    /// two planes is the scene is told at each [`Composer::record`].
+    hdr: bool,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Composer {}
 // SAFETY: as above.
 unsafe impl Sync for Composer {}
 
-fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
-    let source = format!("#define CLEAN {}\n{SOURCE}", u8::from(clean()));
+fn compile(entry: PCSTR, target: PCSTR, hdr: bool) -> windows::core::Result<ID3DBlob> {
+    let source = format!("#define CLEAN {}\n#define HDR {}\n{SOURCE}", u8::from(clean()), u8::from(hdr));
     // The system's compiler, then DXC (`crate::hlsl::compile_for`).
     // SAFETY: both are NUL-terminated literals of our own.
     let (entry, target) = unsafe { (entry.to_string().unwrap_or_default(), target.to_string().unwrap_or_default()) };
@@ -86,18 +122,20 @@ fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
 }
 
 impl Composer {
-    pub(crate) fn new(host: &Host, format: DXGI_FORMAT) -> windows::core::Result<Self> {
-        Self::for_device(&host.device, format, shadow_lift())
+    /// With `hdr`, the HDR10 composition (`crate::hdr`): `format` is then 10-bit.
+    pub(crate) fn new(host: &Host, format: DXGI_FORMAT, hdr: bool) -> windows::core::Result<Self> {
+        Self::for_device(&host.device, format, shadow_lift(), hdr)
     }
 
     fn for_device(
         device: &ID3D12Device,
         format: DXGI_FORMAT,
         shadow_lift: f32,
+        hdr: bool,
     ) -> windows::core::Result<Self> {
         let (vs, ps) = (
-            compile(s!("vs"), s!("vs_5_1"))?,
-            compile(s!("ps"), s!("ps_5_1"))?,
+            compile(s!("vs"), s!("vs_5_1"), hdr)?,
+            compile(s!("ps"), s!("ps_5_1"), hdr)?,
         );
         // SAFETY: the blobs' own bytes, alive through the calls.
         unsafe {
@@ -138,6 +176,7 @@ impl Composer {
                 step: device
                     .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
                 shadow_lift,
+                hdr,
             })
         }
     }
@@ -199,6 +238,9 @@ impl Composer {
             list.SetPipelineState(&self.pso);
             list.SetGraphicsRootDescriptorTable(0, gpu);
             list.SetGraphicsRoot32BitConstant(1, self.shadow_lift.to_bits(), 0);
+            // HDR: the scene is the 10-bit plane.
+            let hdr_first = u32::from(self.hdr && planes[0].1 == DXGI_FORMAT_R10G10B10A2_UNORM);
+            list.SetGraphicsRoot32BitConstant(1, hdr_first, 1);
             list.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             );
@@ -268,7 +310,7 @@ mod tests {
         for lift in [0.0f32, 0.03] {
             let mut gpu = WarpHarness::new().expect("a D3D12 WARP adapter");
             let format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            let composer = Composer::for_device(&gpu.device, format, lift).unwrap();
+            let composer = Composer::for_device(&gpu.device, format, lift, false).unwrap();
             let (readback, mapped, _) = gpu.shared_buffer(256);
             // SAFETY: every resource and descriptor remains alive until the
             // harness fence completes; all transitions and view formats agree.
@@ -459,7 +501,7 @@ mod tests {
             return;
         };
         let format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        let mut compositor = Composer::new(host, format).unwrap();
+        let mut compositor = Composer::new(host, format, false).unwrap();
         let list = host.new_list().unwrap();
         let texture = |width: u64| -> ID3D12Resource {
             let mut resource = None;
@@ -558,6 +600,19 @@ mod tests {
                 );
             }
             eprintln!("D3D12 display-plane readback RGBA: {pixels:?}");
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod shader_tests {
+    use super::*;
+
+    #[test]
+    fn both_composers_compile() {
+        for hdr in [false, true] {
+            compile(s!("vs"), s!("vs_5_1"), hdr).expect("vertex shader");
+            compile(s!("ps"), s!("ps_5_1"), hdr).expect("pixel shader");
         }
     }
 }

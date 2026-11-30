@@ -11756,10 +11756,13 @@ impl Host {
             ))
         });
         let format = if planes.is_some() {
-            // In HDR10 the two planes are put together in 10 bits, as the title gives them.
-            match swap_format(desc.Format) {
-                Some(f) if crate::hdr::told() && f == DXGI_FORMAT_R10G10B10A2_UNORM => f,
-                _ => DXGI_FORMAT_R8G8B8A8_UNORM,
+            // In HDR one plane is the scene in HDR10 (10-bit) and the other the interface in SDR:
+            // put together in 10 bits, shown as HDR10 (`crate::hdr`).
+            let (_, _, base_fmt, over_fmt) = planes.as_ref().unwrap();
+            if crate::hdr::told() && (*base_fmt == DXGI_FORMAT_R10G10B10A2_UNORM || *over_fmt == DXGI_FORMAT_R10G10B10A2_UNORM) {
+                DXGI_FORMAT_R10G10B10A2_UNORM
+            } else {
+                DXGI_FORMAT_R8G8B8A8_UNORM
             }
         } else {
             let Some(format) = swap_format(desc.Format) else {
@@ -11783,7 +11786,7 @@ impl Host {
         let state_u32 = state;
         let p = presenter.as_mut()?;
         if planes.is_some() && p.composer.is_none() {
-            match crate::compose::Composer::new(self, format) {
+            match crate::compose::Composer::new(self, format, crate::hdr::told() && format == DXGI_FORMAT_R10G10B10A2_UNORM) {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
@@ -11833,7 +11836,7 @@ impl Host {
             p.show_space(space);
         }
         if planes.is_some() && p.composer.is_none() {
-            match crate::compose::Composer::new(self, format) {
+            match crate::compose::Composer::new(self, format, crate::hdr::told() && format == DXGI_FORMAT_R10G10B10A2_UNORM) {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
