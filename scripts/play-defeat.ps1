@@ -345,6 +345,11 @@ try {
         if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
             $meters += Start-Process nvidia-smi -ArgumentList '--query-gpu=timestamp,utilization.gpu,utilization.memory,clocks.gr,power.draw,memory.used,pstate', '--format=csv', '-lms', '500' -RedirectStandardOutput $gpuCsv -WindowStyle Hidden -PassThru
         }
+        # PCIe traffic (MB/s each way) and the card's busy share, every second.
+        $pcieTxt = [IO.Path]::ChangeExtension($log, '.pcie.txt')
+        if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+            $meters += Start-Process nvidia-smi -ArgumentList 'dmon', '-s', 'ut', '-d', '1' -RedirectStandardOutput $pcieTxt -WindowStyle Hidden -PassThru
+        }
         $meters += Start-Process typeperf -ArgumentList '"\Memory\Pages Input/sec"', '"\Memory\Available MBytes"', '"\Processor(_Total)\% Processor Time"', '-si', '1', '-f', 'CSV', '-y', '-o', "`"$ramCsv`"" -WindowStyle Hidden -PassThru
         Write-Host "Medidores: $gpuCsv y $ramCsv" -ForegroundColor Yellow
     }
@@ -360,7 +365,7 @@ try {
     foreach ($m in $meters) { if ($m -and -not $m.HasExited) { Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue } }
     if ($meters) {
         Start-Sleep -Milliseconds 500
-        foreach ($pair in @(@($gpuCsv, 'last-run-gpu.csv'), @($ramCsv, 'last-run-ram.csv'))) {
+        foreach ($pair in @(@($gpuCsv, 'last-run-gpu.csv'), @($ramCsv, 'last-run-ram.csv'), @($pcieTxt, 'last-run-pcie.txt'))) {
             if (Test-Path -LiteralPath $pair[0]) { Copy-Item -LiteralPath $pair[0] -Destination (Join-Path $lastDir $pair[1]) -Force }
         }
     }
