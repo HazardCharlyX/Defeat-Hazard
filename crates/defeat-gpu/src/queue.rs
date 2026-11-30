@@ -942,6 +942,29 @@ fn system_timestamp() -> u64 {
 /// Frames presented so far.
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
+/// `DEFEAT_LONG_FRAMES=<ms>`: a frame longer than that (present to
+/// present) is logged with its length and number, to set beside the
+/// system's paging counters (`typeperf "\Memory\Pages Input/sec"`): whether
+/// the stutters are pages read back from disk. Idea from Zetsukae/Northstar
+/// 2ec4d36 (GPL-3.0). Pauses over two seconds (loading, the window away)
+/// are not counted.
+fn long_frame(frame: u64) {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let Some(over) = *MS.get_or_init(|| {
+        std::env::var("DEFEAT_LONG_FRAMES").ok().and_then(|v| v.trim().parse().ok()).filter(|&ms: &u64| ms > 0)
+    }) else {
+        return;
+    };
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64;
+    let last = LAST.swap(now, Ordering::Relaxed);
+    let took = now - last;
+    if last != 0 && took >= over * 1000 && took <= 2_000_000 {
+        tracing::info!(ms = took / 1000, frame, at_s = now / 1_000_000, "long frame");
+    }
+}
+
 #[cfg(feature = "diagnostics")]
 pub(crate) fn presented() -> u64 {
     FRAMES.load(Ordering::Relaxed)
@@ -991,6 +1014,7 @@ extern "system" fn present(
         release_held(forces());
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    long_frame(frame);
     if frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
         #[cfg(windows)]

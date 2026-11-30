@@ -139,20 +139,31 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
     let &[a, b, c, d, e, _, _, x, y, z, 0x72, 0xf4] = code else {
         return false;
     };
+    let cmp = [x, y, z];
+    // SAFETY: as the caller promises; the stub does what the loop does.
+    unsafe { patch_to_stub(at, [a, b, c, d, e], |stub| clzero_stub(at, stub, cmp)) }
+}
+
+/// Replaces the five bytes `was` at `at` by a `jmp rel32` to the code `make` gives for the
+/// address it will have, in a region of [`STUBS`] within reach: whether it did.
+///
+/// # Safety
+/// `at` is in the title's code, which stays mapped, and the code from `make` does what the
+/// bytes from `at` did and jumps back.
+unsafe fn patch_to_stub(at: usize, was: [u8; 5], make: impl Fn(usize) -> Option<Vec<u8>>) -> bool {
     if (at & 15) + 5 > 16 {
         return false;
     }
-    let cmp = [x, y, z];
     let mut stubs = STUBS.lock().unwrap_or_else(|e| e.into_inner());
     // A region made for code elsewhere may be out of `jmp rel32` reach. Keep it for the code
-    // that already uses it and find one that reaches this loop, reserving one if needed.
+    // that already uses it and find one that reaches this place, reserving one if needed.
     let mut chosen = None;
     for (i, (place, used)) in stubs.iter().enumerate() {
         if *used >= STUBS_LEN {
             continue;
         }
         let stub = *place + *used;
-        let Some(body) = clzero_stub(at, stub, cmp) else { continue };
+        let Some(body) = make(stub) else { continue };
         if body.len() > STUBS_LEN - *used {
             continue;
         }
@@ -164,7 +175,7 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
         let Some(place) = near(at) else {
             return false;
         };
-        let pair = (clzero_stub(at, place, cmp), jump(at, place));
+        let pair = (make(place), jump(at, place));
         stubs.push((place, 0));
         let (Some(body), Some(jump)) = pair else {
             return false;
@@ -180,8 +191,63 @@ unsafe fn patch_clzero(at: usize, code: &[u8]) -> bool {
     unsafe {
         std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
         *used += body.len().next_multiple_of(16);
-        patch(at, [a, b, c, d, e], jump)
+        patch(at, was, jump)
     }
+}
+
+/// Whether an `insertq xmm, xmm, imm8, imm8` is replaced the first time it faults by a jump to
+/// the same insertion done with general registers ([`insertq_stub`]). Run of 2026-11-28: 1,900-
+/// 2,400 exceptions a second, nearly all at one `insertq` of the title (it packs half floats),
+/// after the `clzero` loops and the waits were replaced. Opt-in with `DEFEAT_PATCH_INSERTQ=1`
+/// until a run has measured it (needs BMI2, as every Intel since Haswell has); unset, each one
+/// is emulated, as before.
+fn patches_insertq() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("DEFEAT_PATCH_INSERTQ").is_some_and(|v| v == "1") && std::is_x86_feature_detected!("bmi2") && std::is_x86_feature_detected!("sse2")
+    })
+}
+
+/// `insertq xmm<dst>, xmm<src>, len, idx` of `n` bytes at `at`, as code at `stub` that leaves
+/// every register and the flags as the emulation does: the field put into the low quadword of
+/// `dst` (as [`decode::insertq`]), its high quadword zeroed, nothing else changed. No flags are
+/// touched: PDEP and PEXT (BMI2) move the bits, LEA joins them, MOV and MOVQ do the rest.
+fn insertq_stub(at: usize, n: usize, stub: usize, dst: u8, src: u8, len: u8, idx: u8) -> Option<Vec<u8>> {
+    let mask = decode::insertq(0, u64::MAX, len, idx);
+    let (dst, src) = (dst & 15, src & 15);
+    let rex = |x: u8| 0x48 | if x >= 8 { 4 } else { 0 };
+    let mut code = vec![
+        0x48, 0x8d, 0x64, 0x24, 0xf0, // lea rsp, [rsp-16]
+        0x48, 0x89, 0x04, 0x24, // mov [rsp], rax
+        0x48, 0x89, 0x4c, 0x24, 0x08, // mov [rsp+8], rcx
+        0x66, rex(src), 0x0f, 0x7e, 0xc0 | (src & 7) << 3, // movq rax, xmm<src>
+        0x66, rex(dst), 0x0f, 0x7e, 0xc1 | (dst & 7) << 3, // movq rcx, xmm<dst>
+    ];
+    // the RIP-relative operands are patched once the constants' place is known
+    let pdep_rax = code.len();
+    code.extend([0xc4, 0xe2, 0xfb, 0xf5, 0x05, 0, 0, 0, 0]); // pdep rax, rax, [rip+mask]
+    let pext_rcx = code.len();
+    code.extend([0xc4, 0xe2, 0xf2, 0xf5, 0x0d, 0, 0, 0, 0]); // pext rcx, rcx, [rip+keep]
+    let pdep_rcx = code.len();
+    code.extend([0xc4, 0xe2, 0xf3, 0xf5, 0x0d, 0, 0, 0, 0]); // pdep rcx, rcx, [rip+keep]
+    code.extend([0x48, 0x8d, 0x0c, 0x01]); // lea rcx, [rcx+rax] (no bits in common: an or)
+    code.extend([0x66, rex(dst), 0x0f, 0x6e, 0xc1 | (dst & 7) << 3]); // movq xmm<dst>, rcx
+    code.extend([0x48, 0x8b, 0x04, 0x24]); // mov rax, [rsp]
+    code.extend([0x48, 0x8b, 0x4c, 0x24, 0x08]); // mov rcx, [rsp+8]
+    code.extend([0x48, 0x8d, 0x64, 0x24, 0x10]); // lea rsp, [rsp+16]
+    let end = stub + code.len();
+    code.extend(jump(end, at + n)?);
+    while code.len() % 8 != 0 {
+        code.push(0xcc);
+    }
+    let consts = code.len();
+    code.extend(mask.to_le_bytes());
+    code.extend((!mask).to_le_bytes());
+    for (insn, constant) in [(pdep_rax, consts), (pext_rcx, consts + 8), (pdep_rcx, consts + 8)] {
+        let rel = i32::try_from(constant as i64 - (insn as i64 + 9)).ok()?;
+        code[insn + 5..insn + 9].copy_from_slice(&rel.to_le_bytes());
+    }
+    Some(code)
 }
 
 /// The aligned 16 bytes `word` around address `at` with the bytes at `at` replaced; `None`
@@ -406,6 +472,7 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     // SAFETY: `n` bytes at `rip` are readable.
     let code = unsafe { std::slice::from_raw_parts(rip as *const u8, n) };
     let Some((what, len)) = decode::decode(code) else { return 0 };
+    let len_insn = len;
     static SEEN: std::sync::Mutex<Vec<std::mem::Discriminant<ConsoleOnly>>> = std::sync::Mutex::new(Vec::new());
     if let Ok(mut seen) = SEEN.lock()
         && !seen.contains(&std::mem::discriminant(&what))
@@ -546,6 +613,20 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             let d = &mut x[dst as usize & 15];
             d.Low = decode::insertq(d.Low, s.Low, len, idx);
             d.High = 0;
+            // The immediate form, 6 or 7 bytes: a jump to the same thing in plain
+            // instructions, so the next pass does not fault (the bytes after the jump are
+            // never run: it comes back after the whole instruction).
+            if !reg
+                && (5..=15).contains(&len_insn)
+                && patches_insertq()
+                && let Ok(was) = <[u8; 5]>::try_from(&code[..5])
+                // SAFETY: the title's code, where the instruction just faulted; the stub does
+                // what the emulation does.
+                && unsafe { patch_to_stub(rip, was, |stub| insertq_stub(rip, len_insn, stub, dst, src, len, idx)) }
+            {
+                #[cfg(feature = "diagnostics")]
+                sites::patched();
+            }
         }
     }
     ctx.Rip += len as u64;
@@ -676,5 +757,79 @@ mod tests {
         }
         assert!(clzero_stub(0x1000, 0x2000, [0x48, 0x39, 0xc0]).is_none(), "against rax itself");
         assert!(jump(0x1000, 0x9000_0000_0000).is_none(), "out of reach");
+    }
+
+    /// `insertq xmm, xmm, len, idx` (the title's busiest one, xmm 8-15, the same register as
+    /// both, a field over the end, length 0 for 64): emulated at its first fault, and then
+    /// run as plain instructions with the same result, rax, rcx and the flags untouched.
+    #[test]
+    fn an_insertq_becomes_plain_instructions() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
+        // movdqu xmm<x>, [rcx+disp] (0x6f) or the other way (0x7f)
+        let mov = |op: u8, x: u8, disp: u8| {
+            let mut v = vec![0xf3];
+            if x >= 8 {
+                v.push(0x44);
+            }
+            v.extend([0x0f, op, 0x41 | (x & 7) << 3, disp]);
+            v
+        };
+        let cases = [(0u8, 1u8, 16u8, 16u8), (14, 13, 16, 16), (0, 0, 8, 8), (1, 0, 8, 8), (4, 5, 16, 48), (9, 2, 24, 0), (3, 12, 0, 0), (6, 7, 40, 40)];
+        for (d, s, len, idx) in cases {
+            // SAFETY: memory of our own, written and run inside it; xmm6-15 are put back.
+            unsafe {
+                let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+                assert_ne!(page, 0);
+                // fn(&mut [u64; 12]): in [0..4] dst, src; out [4..6] dst, [6] rax, [7] flags
+                let mut code = Vec::new();
+                code.extend(mov(0x7f, d, 64));
+                code.extend(mov(0x7f, s, 80));
+                code.extend(mov(0x6f, s, 16));
+                code.extend(mov(0x6f, d, 0));
+                code.extend([0x48, 0xb8]);
+                code.extend(0x1234_5678_9abc_def0u64.to_le_bytes()); // mov rax, imm64
+                code.push(0xf9); // stc
+                let at = code.len().next_multiple_of(16);
+                code.resize(at, 0x90);
+                let mut insertq = vec![0xf2];
+                if d >= 8 || s >= 8 {
+                    insertq.push(0x40 | if d >= 8 { 4 } else { 0 } | if s >= 8 { 1 } else { 0 });
+                }
+                insertq.extend([0x0f, 0x78, 0xc0 | (d & 7) << 3 | (s & 7), len, idx]);
+                code.extend(&insertq);
+                code.extend(mov(0x7f, d, 32));
+                code.extend([0x48, 0x89, 0x41, 0x30, 0x9c, 0x5a, 0x48, 0x89, 0x51, 0x38]); // mov [rcx+48], rax; pushfq; pop rdx; mov [rcx+56], rdx
+                code.extend(mov(0x6f, s, 80));
+                code.extend(mov(0x6f, d, 64));
+                code.push(0xc3);
+                std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+                let (dv, sv) = (0x0123_4567_89ab_cdefu64, 0xfedc_ba98_7654_3210u64);
+                // the same register as both: what was loaded last, dst
+                let want = if d == s { decode::insertq(dv, dv, len, idx) } else { decode::insertq(dv, sv, len, idx) };
+                // The fault: emulated, and replaced.
+                let mut context: CONTEXT = std::mem::zeroed();
+                context.Rip = (page + at) as u64;
+                let x = &mut context.Anonymous.FltSave.XmmRegisters;
+                x[d as usize].Low = dv;
+                x[d as usize].High = 0x5555;
+                if d != s {
+                    x[s as usize].Low = sv;
+                }
+                assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
+                assert_eq!(context.Rip, (page + at + insertq.len()) as u64);
+                assert_eq!(context.Anonymous.FltSave.XmmRegisters[d as usize].Low, want);
+                if patches_insertq() {
+                    assert_eq!(*((page + at) as *const u8), 0xe9, "a jump");
+                    let mut io = [0u64; 12];
+                    (io[0], io[1], io[2], io[3]) = (dv, 0x5555, sv, 0x7777);
+                    let run: extern "system" fn(*mut u64) = std::mem::transmute(page);
+                    run(io.as_mut_ptr());
+                    assert_eq!((io[4], io[5]), (want, 0), "insertq {d} {s} {len} {idx}");
+                    assert_eq!(io[6], 0x1234_5678_9abc_def0, "rax");
+                    assert_eq!(io[7] & 1, 1, "the carry flag");
+                }
+                VirtualFree(page as *mut _, 0, MEM_RELEASE);
+            }
+        }
     }
 }

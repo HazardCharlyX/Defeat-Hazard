@@ -3480,6 +3480,32 @@ struct CardTake {
     own: Option<send::Own>,
 }
 
+/// Whether the descriptor slots a published submission's steps on the card
+/// fill ([`card_steps::Slots`]) are written by [`sender`], not by the line's
+/// thread (opt-in with `DEFEAT_OFF_LINE=1`, and only with [`split_send`];
+/// unset: written on the line's thread, exactly as before).
+///
+/// Ported from trustno1-coder/VIctory-NVIDIA 680586d2 (GPL-3.0), itself from
+/// Biskwit/VIctory-reloaded 821867c, "perf(host): the card steps' slots and
+/// list closes off the line". Only its slots half: this tree already leaves
+/// host lists open for the title's next reset.
+///
+/// Why, there: the line's thread was 37 of a 39 ms frame, 1.9 ms of it these
+/// slots (11,000 a frame), while the sender was idle 30 ms; frames came out
+/// about 1.7 ms shorter (i9-12900K + RTX 4090).
+///
+/// Order: the sender writes them after the submission's heaps' records and
+/// before its lists go to the queue, in the order submissions were
+/// published, as the slots that wait for textures. Nothing of the preparing
+/// reads host heap slots, so the next submission's preparing does not wait
+/// for them; the title writes such a slot again only once the submission
+/// ran (its fence); a slot two submissions fill is written in their order
+/// (both by the sender, or the later one by the line's thread once every
+/// published one was sent, [`wait_sent`]).
+pub(crate) fn off_line() -> bool {
+    crate::asked_for!("DEFEAT_OFF_LINE") && split_send()
+}
+
 /// A published submission ([`split_send`]), for [`sender`].
 struct Handoff {
     /// Its number among the submissions started, and its fence value.
@@ -3493,6 +3519,8 @@ struct Handoff {
     take: Option<CardTake>,
     flown: bool,
     heaps: crate::descriptor::SyncedHeaps,
+    /// The slots its steps on the card fill ([`off_line`]).
+    slots: Option<card_steps::Slots>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; a handoff is touched by the
@@ -5476,7 +5504,12 @@ impl Host {
         if declared.is_empty() && dirty.is_empty() && looked.is_empty() {
             return None;
         }
-        CARD_WORK.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?;
+        // (Not under CARD_WORK's lock, which the thread that sends holds while
+        // it records: the work is made once, before any copy is the card's.
+        // From trustno1-coder/VIctory-NVIDIA 5b091e7c.)
+        if !self.card_ready() {
+            return None;
+        }
         // A copy whose shader writes are declared for the first time gets
         // its bytes from before, whole.
         let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
@@ -6606,6 +6639,11 @@ impl Host {
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
         crate::descriptor::make_waiting();
+        // The slots its steps on the card fill, after the records.
+        if let Some(slots) = h.slots.take() {
+            stage.next("sending: the slots steps on the card fill");
+            slots.write();
+        }
         split.part(15);
         stage.next("sending: the lists");
         // When it runs on the card, for the timeline.
@@ -6914,7 +6952,7 @@ impl Host {
         // settles them first, one sent ahead only if preparing it reads
         // what they write.
         // Or the reads are done on the card, behind the flights.
-        let own = if late { self.card_steps(runs) } else { None };
+        let mut own = if late { self.card_steps(runs, publish && off_line()) } else { None };
         ahead.part(12);
         stage.next("submit: waiting for flights it reads from");
         let mut waited_for_flights = false;
@@ -7168,6 +7206,7 @@ impl Host {
                 take,
                 flown,
                 heaps: heaps_synced,
+                slots: own.as_mut().and_then(card_steps::Taken::slots),
             };
             let sent = Sent {
                 number: this_submission,
