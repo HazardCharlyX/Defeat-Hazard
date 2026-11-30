@@ -38,6 +38,7 @@ mod draw;
 #[cfg(windows)]
 pub mod dxr;
 pub mod dxgi;
+pub mod hdr;
 #[cfg(windows)]
 mod external;
 pub mod fence;

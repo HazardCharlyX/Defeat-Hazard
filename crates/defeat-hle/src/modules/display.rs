@@ -57,13 +57,21 @@ pub const INTERFACES: &[Interface] = &[
 
 type This = *const Object;
 
-/// 2: disabled. We present in SDR, so the title must render SDR.
-// shortcut: HDR output is not done (see the presentation items in
-// `TODO.md`); report enabled, with the host display's luminance, once the
-// swap chain can present HDR.
-extern "system" fn try_enable_hdr(_: This, preference: u32, _info: *mut c_void) -> u32 {
-    tracing::info!(preference, "HDR mode: disabled (SDR presentation)");
-    2
+/// `XDisplayTryEnableHdrMode` (public GDK docs): 1 enabled, 2 disabled; `info`, if given, is
+/// an `XDisplayHdrModeInfo` of three floats (least, peak and full-frame peak tone-map
+/// luminance, nits). Disabled unless `DEFEAT_HDR=1` and the PC's screen is in HDR
+/// ([`defeat_gpu::hdr`]): then the swap chain shows HDR too.
+extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut c_void) -> u32 {
+    let Some(range) = defeat_gpu::hdr::offer() else {
+        tracing::info!(preference, "HDR mode: disabled (SDR presentation; DEFEAT_HDR=1 offers it when Windows shows HDR)");
+        return 2;
+    };
+    if !info.is_null() {
+        // SAFETY: the caller's XDisplayHdrModeInfo, three floats.
+        unsafe { info.cast::<[f32; 3]>().write_unaligned(range) };
+    }
+    tracing::info!(preference, least = range[0], peak = range[1], full_frame = range[2], "HDR mode: enabled (HDR presentation, DEFEAT_HDR=1)");
+    1
 }
 
 /// Nothing launches URIs for the title: no store, browser or console app

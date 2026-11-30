@@ -706,6 +706,22 @@ struct RetailPlane {
 #[cfg(windows)]
 const _: () = assert!(size_of::<RetailPlane>() == 72);
 
+/// The colour space the title gives with its first plane (`DEFEAT_HDR=1` only), logged when it
+/// changes: whether it really presents HDR once told it may.
+#[cfg(windows)]
+fn note_plane_space(parameters: *const Plane) {
+    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+    let at = parameters.cast::<u8>().wrapping_add(std::mem::offset_of!(RetailPlane, color_space));
+    let mut bytes = [0; 4];
+    if !crate::host::read_into(at, &mut bytes) {
+        return;
+    }
+    let space = u32::from_ne_bytes(bytes);
+    if LAST.swap(space, Ordering::Relaxed) != space {
+        tracing::info!(space, hdr_shown = crate::hdr::shown(), "the title's presented plane: its colour space word changed");
+    }
+}
+
 #[cfg(windows)]
 fn overlay_resource(parameters: *const Plane) -> Option<This> {
     // Read only the second prefix at the 72-byte retail PresentX stride. A
@@ -991,6 +1007,10 @@ extern "system" fn present(
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::copystat::present_begins();
     let called = crate::timeline::span("the title's Present");
+    #[cfg(windows)]
+    if crate::hdr::asked() && planes > 0 {
+        note_plane_space(plane_parameters);
+    }
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::timeline::title_thread();
     // Submissions sent to the card and not waited for are settled first,

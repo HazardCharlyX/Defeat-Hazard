@@ -11038,6 +11038,35 @@ struct Presenter {
     presents_tearing: bool,
     /// A refused present was logged.
     present_refused: bool,
+    /// The colour space the swap chain shows ([`crate::hdr::space_for`]).
+    space: DXGI_COLOR_SPACE_TYPE,
+}
+
+impl Presenter {
+    /// Shows `space` from now on, if the swap chain can (`crate::hdr`).
+    fn show_space(&mut self, space: DXGI_COLOR_SPACE_TYPE) {
+        let hdr = space != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        // SAFETY: plain swap chain calls on our presenting thread.
+        let support = unsafe { self.swap_chain.CheckColorSpaceSupport(space) }.unwrap_or(0);
+        if support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT.0 as u32 == 0 {
+            tracing::warn!(space = space.0, format = self.format.0, "swap chain: this colour space cannot be shown; staying SDR");
+            self.space = space;
+            crate::hdr::set_shown(false);
+            return;
+        }
+        // SAFETY: as above.
+        match unsafe { self.swap_chain.SetColorSpace1(space) } {
+            Ok(()) => {
+                tracing::info!(space = space.0, format = self.format.0, hdr, "swap chain: colour space shown (12: HDR10, 1: scRGB, 0: SDR)");
+                crate::hdr::set_shown(hdr);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, space = space.0, "swap chain: colour space not set; staying SDR");
+                crate::hdr::set_shown(false);
+            }
+        }
+        self.space = space;
+    }
 }
 
 /// Whether the swap chain lets a frame be shown as soon as it is presented, not at the screen's
@@ -11727,7 +11756,11 @@ impl Host {
             ))
         });
         let format = if planes.is_some() {
-            DXGI_FORMAT_R8G8B8A8_UNORM
+            // In HDR10 the two planes are put together in 10 bits, as the title gives them.
+            match swap_format(desc.Format) {
+                Some(f) if crate::hdr::told() && f == DXGI_FORMAT_R10G10B10A2_UNORM => f,
+                _ => DXGI_FORMAT_R8G8B8A8_UNORM,
+            }
         } else {
             let Some(format) = swap_format(desc.Format) else {
                 tracing::warn!(format = desc.Format.0, "cannot present this format");
@@ -11775,6 +11808,8 @@ impl Host {
                 Ok(()) => {
                     if p.format != format {
                         p.composer = None;
+                        // Set again for the new buffers.
+                        p.space = DXGI_COLOR_SPACE_TYPE(-1);
                     }
                     (p.width, p.height, p.format) = (width, height, format);
                     tracing::info!(
@@ -11791,6 +11826,11 @@ impl Host {
                     return None;
                 }
             }
+        }
+        // HDR (`DEFEAT_HDR=1`, the title told it is on): the colour space for this format.
+        let space = crate::hdr::space_for(format);
+        if p.space != space {
+            p.show_space(space);
         }
         if planes.is_some() && p.composer.is_none() {
             match crate::compose::Composer::new(self, format) {
@@ -12128,6 +12168,7 @@ impl Host {
                 tearing,
                 presents_tearing: tearing,
                 present_refused: false,
+                space: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
             })
         }
     }
