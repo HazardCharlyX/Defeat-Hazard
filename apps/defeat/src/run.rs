@@ -423,6 +423,7 @@ fn diagnostics(image: &defeat_loader::LoadedImage, cfg: &defeat_core::Config) {
     defeat_loader::profile_on_schedule(defeat_hle::frame_phase);
     defeat_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
+    defeat_loader::data_break(image.base(), image.info().size_of_image as usize);
     timers(image.base(), image.info().size_of_image as usize);
     poke(image.base(), image.info().size_of_image as usize);
     // Debugging aid: `DEFEAT_CRASH_SAVE=<rva>:<len>,...` (hex) writes those

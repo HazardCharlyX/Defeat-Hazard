@@ -32,6 +32,8 @@ pub mod resolve;
 mod profile;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod stacks;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod databreak;
 #[cfg(windows)]
 mod threads;
 #[cfg(windows)]
@@ -53,6 +55,8 @@ pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use resolve::{ImportResolver, Provenance, Resolution};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use stacks::{dump_stacks, dump_stacks_on_schedule};
+#[cfg(all(windows, feature = "diagnostics"))]
+pub use databreak::data_break;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use profile::profile_on_schedule;
 #[cfg(windows)]
