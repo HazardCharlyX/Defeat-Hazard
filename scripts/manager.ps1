@@ -665,9 +665,11 @@ function Get-More {
 # Los argumentos del lanzador (`flags`: -PreloadOnly u otros) con los interruptores de -More.
 function Get-LaunchArgs([string[]]$flags) {
     $a = @($flags)
-    # BUILD=diag en defeat-claude.txt: con ese perfil elegido, la versión con diagnóstico.
-    if ($script:preset -eq 'claude' -and [string]$presets['claude']['Build'] -eq 'diag') { $a += @('-Build', 'diag') }
     $sw = Get-More
+    # La versión con diagnóstico: con BUILD=diag en defeat-claude.txt y ese perfil elegido, o siempre que
+    # haya interruptores que solo existen en ella (capturas, pilas, valores vigilados, perfiles).
+    $diagOnly = $sw -match 'DEFEAT_(WATCH|STACKS|CAPTURE|DUMP_TARGETS|PROFILE|TIMELINE)='
+    if ($diagOnly -or ($script:preset -eq 'claude' -and [string]$presets['claude']['Build'] -eq 'diag')) { $a += @('-Build', 'diag') }
     if ($sw) { $a += @('-More', "`"$sw`"") }
     ($a -join ' ').Trim()
 }
