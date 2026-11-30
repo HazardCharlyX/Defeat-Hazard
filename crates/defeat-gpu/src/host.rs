@@ -6450,10 +6450,18 @@ impl Host {
             return;
         };
         let after = std::time::Instant::now();
+        let mark = |i: usize, from: &mut std::time::Instant| {
+            let now = std::time::Instant::now();
+            AFTER_PARTS[i].fetch_add((now - *from).as_nanos() as u64, Ordering::Relaxed);
+            *from = now;
+        };
+        let mut part = after;
         let told = !sent.writes.is_empty();
         let sizes = crate::memory::asked_sizes(order.iter().map(|&i| lists[i].host()));
+        mark(0, &mut part);
         let most = {
             let mut line = line();
+            mark(1, &mut part);
             let Line { line: items, written, lists: flying, target, .. } = &mut *line;
             join_ranges(
                 written,
@@ -6477,12 +6485,14 @@ impl Host {
             items.extend(sent.writes.into_iter().map(|(at, what, bytes)| Late::Write(at, what, bytes)));
             *flying >= late_most()
         };
+        mark(2, &mut part);
         // Published: in the air from here on; the sender sends it.
         if let Some(handoff) = sent.handoff {
             publish(handoff);
         }
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
         RELAY_MOVED.notify_one();
+        mark(3, &mut part);
         if told && !late_writes() {
             self.settle(&mut submitted, WHY_WRITES);
         } else if sizes {
@@ -6495,12 +6505,15 @@ impl Host {
         } else {
             LINE_MOVED.notify_one();
         }
+        mark(4, &mut part);
         drop(submitted);
+        mark(5, &mut part);
         // Published: the helper thread does it, poked by every landing
         // ([`late_helper`]), and this one goes on to the next submission.
         if !apart {
             land_after_submission();
         }
+        mark(6, &mut part);
         AFTER_SEND.fetch_add(after.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
@@ -9420,6 +9433,12 @@ static FLUSHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::
 /// reset and given back.
 static AFTER_SEND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// [`AFTER_SEND`] in parts (`Host::send_late`): the sizes the lists asked
+/// for (0), waiting for the line's lock (1), the line's work under it (2),
+/// publishing and waking the relay (3), the settle or wake that follows (4),
+/// letting the submission lock go (5), the landing after it (6).
+static AFTER_PARTS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
 /// Whether a submission sent ahead begins the round of the heaps' records
 /// (`crate::descriptor::begin_sync_heaps`) as soon as it holds the
 /// submission lock, before the steps done on the card are planned and
@@ -9490,6 +9509,14 @@ fn submit_split_line(frames: f64) {
     let ms: [f64; 16] = std::array::from_fn(|i| SPLIT[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
     let f: [f64; 4] = std::array::from_fn(|i| FLUSHES[i].swap(0, Ordering::Relaxed) as f64 / frames);
     let after = AFTER_SEND.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
+    let parts: [f64; 7] = std::array::from_fn(|i| AFTER_PARTS[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
+    if after > 0.0 {
+        tracing::info!(
+            "after the sending, per frame: {after:.1} ms: {:.1} the sizes the lists asked for, {:.1} waiting for the line's lock, {:.1}              the line's work, {:.1} publishing and waking the relay, {:.1} settling or waking, {:.1} letting the submission lock go,              {:.1} the landing after it",
+            parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]
+        );
+    }
+    crate::shadow::refresh_top_line(frames);
     let all: f64 = [0, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15].iter().map(|&i| ms[i]).sum();
     if all + after <= 0.0 {
         return;
@@ -10100,10 +10127,21 @@ impl Batch {
         const FEW: usize = 256;
         let mut spans = spans;
         let many = spans.len() > FEW;
+        let top = crate::shadow::refresh_top();
         if !many {
             let all = spans.len();
-            spans.retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
+            spans.retain(|(shadow, from, to)| {
+                let new = !shadow.nothing_new(*from, *to - *from);
+                if top {
+                    shadow.note_refresh((*to - *from) as u64, Some(new));
+                }
+                new
+            });
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
+        } else if top {
+            for (shadow, from, to) in &spans {
+                shadow.note_refresh((*to - *from) as u64, None);
+            }
         }
         let ahead = spans.len() > 1;
         if ahead {

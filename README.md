@@ -31,8 +31,10 @@ Set-Content -Path defeat.toml -Encoding ascii -Value "[paths]`ngame_dir = 'D:\RU
 
 ## Gestor (Defeat-Hazard Manager)
 
-Doble clic en **`Defeat-Hazard-Manager.cmd`** abre una ventana desde la que se hace todo. En **Inicio** se
-elige un perfil con un clic:
+Doble clic en **`Defeat-Hazard-Manager.exe`** (o `Defeat-Hazard-Manager.cmd`) abre una ventana desde la que se
+hace todo. El `.exe` se genera una vez con
+`powershell -NoProfile -ExecutionPolicy Bypass -File scriptsuild-manager-exe.ps1` (usa el compilador de C#
+que trae Windows; ni el `.exe` ni su icono se suben a git). En **Inicio** se elige un perfil con un clic:
 
 | Perfil | Para qué |
 |---|---|
@@ -42,6 +44,7 @@ elige un perfil con un clic:
 | Poca VRAM (8 GB) | Series S con texturas grandes a la mitad y pool compacto (RTX 4060, 5060...) |
 | Fluidez visual | Series S con generación de frames 2x |
 | Pruebas (tanda E) | Recomendado más los experimentos nuevos de CPU |
+| Propuesta de Claude | Sale la primera si existe `defeat-claude.txt` (git no lo sigue): lo que Claude propone probar en la siguiente partida, con el nombre del log ya puesto |
 
 | Página / botón | Qué hace |
 |---|---|

@@ -2545,6 +2545,65 @@ fn land_echo() -> bool {
 /// bytes a landing was noted in that were the title's too.
 pub(crate) static ECHO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// What the flushes of refreshes looked at, per copy (start, len), since the
+/// last line ([`refresh_top_line`]).
+#[derive(Default)]
+struct RefreshSeen {
+    looks: u64,
+    bytes: u64,
+    copied: u64,
+    nothing: u64,
+    card: bool,
+    window: bool,
+}
+
+static REFRESH_TOP: Mutex<Option<std::collections::HashMap<(u64, u64), RefreshSeen>>> = Mutex::new(None);
+
+/// Whether flushes of refreshes count what they look at, per copy
+/// (`DEFEAT_REFRESH_TOP=1`, off by default): for choosing which title memory
+/// to place where the card reads it (no copy to keep up to date).
+pub(crate) fn refresh_top() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DEFEAT_REFRESH_TOP").is_some_and(|v| v == "1"))
+}
+
+/// For the frame-rate line (`DEFEAT_REFRESH_TOP=1`): the copies the
+/// refreshes looked at most, per frame, with their size, memory class and
+/// where the copy lives.
+pub(crate) fn refresh_top_line(frames: f64) {
+    if !refresh_top() {
+        return;
+    }
+    let taken = REFRESH_TOP.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(all) = taken else { return };
+    let copies = all.len();
+    let looks: u64 = all.values().map(|e| e.looks).sum();
+    let mut v: Vec<((u64, u64), RefreshSeen)> = all.into_iter().collect();
+    v.sort_by_key(|(_, e)| std::cmp::Reverse(e.looks));
+    let text: Vec<String> = v
+        .iter()
+        .take(15)
+        .map(|((start, len), e)| {
+            let class = class_pieces(*start, (*len).max(1)).first().map_or("unknown", |p| mem_class::NAMES[p.2]);
+            format!(
+                "{start:#x}+{} KB {class}{}{}: {:.0} looks ({:.0} copied, {:.0} nothing new) {:.2} MB",
+                len >> 10,
+                if e.card { " card" } else { " pc" },
+                if e.window { " window" } else { "" },
+                e.looks as f64 / frames,
+                e.copied as f64 / frames,
+                e.nothing as f64 / frames,
+                e.bytes as f64 / frames / 1e6
+            )
+        })
+        .collect();
+    tracing::info!(
+        "refreshes per frame by copy (DEFEAT_REFRESH_TOP=1): {:.0} looks over {copies} copies; the most looked at: {}",
+        looks as f64 / frames,
+        text.join("; ")
+    );
+}
+
 /// Memory classes of title memory by the protection bits the title passes
 /// when it reserves memory (`XMemVirtualAlloc`, seen in the play log's
 /// "title memory asked for as protection" lines: this title asks for 0x4,
@@ -3934,6 +3993,23 @@ impl Shadow {
         shadow.window = window;
         shadow.place = Some((placed.heap, placed.bias));
         shadow
+    }
+
+    /// For [`refresh_top_line`] (`DEFEAT_REFRESH_TOP=1`): a flush of
+    /// refreshes looked at `bytes` of this copy (`copied`: and they were
+    /// copied, `None`: not known).
+    pub(crate) fn note_refresh(&self, bytes: u64, copied: Option<bool>) {
+        let mut top = REFRESH_TOP.lock().unwrap_or_else(|e| e.into_inner());
+        let e = top.get_or_insert_with(std::collections::HashMap::new).entry((self.start, self.len)).or_default();
+        e.looks += 1;
+        e.bytes += bytes;
+        match copied {
+            Some(true) => e.copied += 1,
+            Some(false) => e.nothing += 1,
+            None => {}
+        }
+        e.card = self.card.is_some();
+        e.window = self.window;
     }
 
     /// Brings `len` bytes at `address` up to date when `list` is submitted,

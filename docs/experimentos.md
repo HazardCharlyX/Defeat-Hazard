@@ -76,6 +76,12 @@ Con la tanda B, Series X 2K hace 26,7 fps de media pero 30,7 en la segunda mitad
 
 Siguiente código si aún falta: para la CPU, portar `LAZY_NARROW` (−5,5 ms de planificación medidos por ellos); para la VRAM, compactar el pool (mover las texturas vivas de los bloques casi vacíos para devolverlos a Windows).
 
+## Mediciones para los siguientes pasos (30-11-2026)
+
+- **Después del envío** (siempre en el log): el hilo de envío gastaba 8-14 ms por frame "after the sending" sin esperar a la tarjeta (sus esperas salen a 0). La línea nueva "after the sending, per frame" lo parte en: tamaños pedidos, espera del candado de la línea, trabajo bajo él, publicar y despertar al relevo, asentar, soltar el candado del envío y el aterrizaje.
+- **Refrescos por copia** (`DEFEAT_REFRESH_TOP=1`, cuesta algo de CPU): cada frame se miran unas 6.000 copias de memoria del juego y el 80 % no tiene nada nuevo (5 ms del hilo de envío). La línea "refreshes per frame by copy" da las 15 más miradas, con su tamaño, clase de memoria y si viven en la tarjeta. Son las candidatas a dejar en su sitio (enfoque 1): sin copia no hay nada que mirar.
+- **Pasadas caras de la tarjeta** (enfoque 2): hoy la tarjeta tarda 6,7-9 ms de 37-49 ms por frame en Series X, así que recortar pasadas de GPU apenas sube los fps hasta que baje la CPU. Se deja para después.
+
 ## Descartados, y por qué
 
 | Experimento | Motivo |

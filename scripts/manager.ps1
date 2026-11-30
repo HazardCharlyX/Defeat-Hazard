@@ -7,6 +7,7 @@
 #   defeat.toml          game_dir: la carpeta del juego (git no lo sigue)
 #   defeat-settings.txt  consola, resolución, DLSS, generación de frames, fps (lo mismo que el menú F1)
 #   defeat-manager.txt   perfil elegido, experimentos, interruptores extra y carpeta de partidas (solo del gestor)
+#   defeat-claude.txt    el perfil que propone Claude para la próxima partida (si existe, sale el primero)
 # Juega y precarga a través de scripts\play-defeat.ps1: todo lo que hace el lanzador sigue igual.
 #
 # DEFEAT_MANAGER_SHOT=<archivo.png> (y DEFEAT_MANAGER_PAGE=NavHome|NavSettings|NavExp|NavTools|NavLog): dibuja la
@@ -21,6 +22,7 @@ $play = Join-Path $PSScriptRoot 'play-defeat.ps1'
 $toml = Join-Path $repo 'defeat.toml'
 $menuFile = Join-Path $repo 'defeat-settings.txt'
 $mine = Join-Path $repo 'defeat-manager.txt'
+$claudeFile = Join-Path $repo 'defeat-claude.txt'
 $exe = Join-Path $repo 'target\release\defeat-hazard.exe'
 $dataDir = Join-Path $env:LOCALAPPDATA 'defeat'
 $lastRun = Join-Path $dataDir 'last-run.log'
@@ -88,6 +90,20 @@ function Write-Pairs([string]$path, $pairs, [string]$header) {
     } elseif ($header) { $lines.Add($header) }
     foreach ($k in $pairs.Keys) { if (-not $seen.Contains($k)) { $lines.Add("$k=$($pairs[$k])") } }
     [IO.File]::WriteAllLines($path, $lines, [Text.UTF8Encoding]::new($false))
+}
+
+# El perfil "Propuesta de Claude": defeat-claude.txt, líneas NOMBRE=valor (TITLE, TEXT, CONSOLE x|s, RES,
+# DLSS, FG, FPS, EXPERIMENTS separados por comas, EXTRA con otros DEFEAT_*, RUN con el nombre del log).
+if (Test-Path -LiteralPath $claudeFile) {
+    $c = Read-Pairs $claudeFile
+    $val = { param($k, $d) if ($c.Contains($k) -and $c[$k]) { [string]$c[$k] } else { $d } }
+    $presets.Insert(0, 'claude', @{
+            Title = & $val 'TITLE' 'Propuesta de Claude'; Badge = 'CLAUDE'; Icon = [string][char]0x2726
+            Text = & $val 'TEXT' 'Lo que Claude propone probar en la próxima partida.'
+            Console = & $val 'CONSOLE' 'x'; Res = & $val 'RES' '1440'; Dlss = & $val 'DLSS' 'quality'; Fg = & $val 'FG' '0'; Fps = & $val 'FPS' '1000'
+            Exp = @((& $val 'EXPERIMENTS' '') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $experiments.Contains($_) })
+            Extra = & $val 'EXTRA' ''; Run = & $val 'RUN' ''
+        })
 }
 
 function Get-GameDir {
@@ -433,6 +449,8 @@ foreach ($n in $xaml.SelectNodes('//*[@*[local-name()="Name"]]')) {
     $name = $n.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')
     if ($name) { $ui[$name] = $window.FindName($name) }
 }
+$icoFile = Join-Path $repo 'Defeat-Hazard-Manager.ico'
+if (Test-Path -LiteralPath $icoFile) { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]$icoFile) }
 $bc = New-Object System.Windows.Media.BrushConverter
 function Brush([string]$hex) { $bc.ConvertFromString($hex) }
 
@@ -547,9 +565,9 @@ function Get-Choice {
 # El perfil que coincide con lo marcado, o '' (personalizado).
 function Find-Preset {
     $c = Get-Choice
-    if ($ui.Extra.Text.Trim()) { return '' }
     foreach ($k in $presets.Keys) {
         $p = $presets[$k]
+        if ($ui.Extra.Text.Trim() -ne [string]$p['Extra']) { continue }
         if ($c.Console -ne $p.Console -or $c.Dlss -ne $p.Dlss -or $c.Fg -ne $p.Fg -or $c.Fps -ne $p.Fps) { continue }
         if ($p.Console -eq 'x' -and $c.Res -ne $p.Res) { continue }
         if ((@($c.Exp | Sort-Object) -join ',') -ne (@($p.Exp | Sort-Object) -join ',')) { continue }
@@ -583,7 +601,7 @@ function Apply-Preset([string]$k) {
     $script:loading = $true
     Set-Pill $ui.GrpConsole $p.Console; Set-Pill $ui.GrpRes $p.Res; Set-Pill $ui.GrpDlss $p.Dlss; Set-Pill $ui.GrpFg $p.Fg; Set-Pill $ui.GrpFps $p.Fps
     foreach ($e in $expBoxes.Keys) { $expBoxes[$e].IsChecked = $p.Exp -contains $e }
-    $ui.Extra.Text = ''
+    $ui.Extra.Text = [string]$p['Extra']
     $script:loading = $false
     Update-Summary
     Save-All
@@ -813,7 +831,8 @@ $ui.BtnSaveLast.Add_Click({
     New-Item -ItemType Directory -Force $dir | Out-Null
     $dlg = New-Object Microsoft.Win32.SaveFileDialog
     $dlg.InitialDirectory = $dir; $dlg.Filter = 'Log (*.log)|*.log'
-    $dlg.FileName = 'run_1_' + $(if ($script:preset) { $script:preset } else { 'personalizado' }) + '.log'
+    $dlg.FileName = if ($script:preset -and $presets[$script:preset]['Run']) { [string]$presets[$script:preset]['Run'] }
+        else { 'run_1_' + $(if ($script:preset) { $script:preset } else { 'personalizado' }) + '.log' }
     if ($dlg.ShowDialog($window)) {
         Copy-Item -LiteralPath $lastRun -Destination $dlg.FileName -Force
         Write-Out "Guardado: $($dlg.FileName)`r`n"
