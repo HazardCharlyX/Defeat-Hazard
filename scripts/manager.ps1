@@ -67,8 +67,8 @@ $presets = [ordered]@{
         Text = 'Series S con generación de frames 2x: más imágenes por segundo, pero más latencia y VRAM.'
         Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '2'; Fps = '1000'; Exp = @('propias') }
     pruebas = @{ Title = 'Pruebas (tanda F)'; Badge = 'EXPERIMENTAL'; Icon = [string][char]0x2697
-        Text = 'Recomendado con lo nuevo de CPU (tanda F): envío en dos hilos, write watch adelantado, texturas cada 64 frames, huecos en el hilo de envío y parche de insertq.'
-        Console = 'x'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias', 'askfirst', 'split', 'hash64', 'offline', 'insertq') }
+        Text = 'Recomendado con lo nuevo de CPU (tanda F): envío en dos hilos, write watch adelantado, texturas cada 64 frames, huecos en el hilo de envío, parche de insertq y HDR.'
+        Console = 'x'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias', 'askfirst', 'split', 'hash64', 'offline', 'insertq', 'hdr') }
 }
 
 # --- Archivos de ajustes: líneas NOMBRE=valor; se conservan las que no tocamos ----------------------------------
