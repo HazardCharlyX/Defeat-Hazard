@@ -11902,13 +11902,22 @@ impl Host {
                         return self.present_planes(texture, state_u32, None, frame, video);
                     }
                     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if !ONCE.swap(true, Ordering::Relaxed) {
+                    // Once, and with HDR asked for whenever the sizes or formats change.
+                    static SEEN: std::sync::Mutex<(u32, u32, u64, u32, i32, i32)> = std::sync::Mutex::new((0, 0, 0, 0, 0, 0));
+                    // (Inside the unsafe block above: a live overlay resource.)
+                    let over_desc = over.GetDesc();
+                    let now = (width, height, over_desc.Width, over_desc.Height, base_fmt.0, over_fmt.0);
+                    let changed = std::mem::replace(&mut *SEEN.lock().unwrap_or_else(|e| e.into_inner()), now) != now;
+                    if !ONCE.swap(true, Ordering::Relaxed) || (changed && crate::hdr::asked()) {
                         tracing::info!(
                             frame,
                             width,
                             height,
                             base_format = base_fmt.0,
                             overlay_format = over_fmt.0,
+                            overlay_width = over_desc.Width,
+                            overlay_height = over_desc.Height,
+                            target_format = format.0,
                             "display output: compositing two planes (overlay active)"
                         );
                     }

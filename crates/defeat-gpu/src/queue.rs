@@ -706,19 +706,37 @@ struct RetailPlane {
 #[cfg(windows)]
 const _: () = assert!(size_of::<RetailPlane>() == 72);
 
-/// The colour space the title gives with its first plane (`DEFEAT_HDR=1` only), logged when it
-/// changes: whether it really presents HDR once told it may.
+/// The colour space word and option words the title gives with each of its first two planes
+/// (`DEFEAT_HDR=1` only), logged when they change: whether it really presents HDR once told
+/// it may, and which plane carries it.
 #[cfg(windows)]
 fn note_plane_space(parameters: *const Plane) {
-    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
-    let at = parameters.cast::<u8>().wrapping_add(std::mem::offset_of!(RetailPlane, color_space));
-    let mut bytes = [0; 4];
-    if !crate::host::read_into(at, &mut bytes) {
-        return;
+    static LAST: std::sync::Mutex<[[u32; 8]; 2]> = std::sync::Mutex::new([[u32::MAX; 8]; 2]);
+    let mut words = [[u32::MAX; 8]; 2];
+    for (i, plane) in words.iter_mut().enumerate() {
+        let at = parameters
+            .cast::<RetailPlane>()
+            .wrapping_add(i)
+            .cast::<u8>()
+            .wrapping_add(std::mem::offset_of!(RetailPlane, color_space));
+        let mut bytes = [0; 32];
+        if !crate::host::read_into(at, &mut bytes) {
+            break;
+        }
+        for (k, w) in plane.iter_mut().enumerate() {
+            *w = u32::from_ne_bytes([bytes[4 * k], bytes[4 * k + 1], bytes[4 * k + 2], bytes[4 * k + 3]]);
+        }
     }
-    let space = u32::from_ne_bytes(bytes);
-    if LAST.swap(space, Ordering::Relaxed) != space {
-        tracing::info!(space, hdr_shown = crate::hdr::shown(), "the title's presented plane: its colour space word changed");
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != words {
+        *last = words;
+        let show = |w: &[u32; 8]| format!("space {} options {:x?}", w[0], &w[1..]);
+        tracing::info!(
+            first = show(&words[0]),
+            second = show(&words[1]),
+            hdr_shown = crate::hdr::shown(),
+            "the title's presented planes: colour space and option words changed (the second may be another call's bytes when one plane is given)"
+        );
     }
 }
 

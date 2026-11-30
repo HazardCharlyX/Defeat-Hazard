@@ -108,6 +108,7 @@ if (Test-Path -LiteralPath $claudeFile) {
             Text = & $val 'TEXT' 'Lo que Claude propone probar en la próxima partida.'
             Console = & $val 'CONSOLE' 'x'; Res = & $val 'RES' '1440'; Dlss = & $val 'DLSS' 'quality'; Fg = & $val 'FG' '0'; Fps = & $val 'FPS' '1000'
             Exp = @((& $val 'EXPERIMENTS' '') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $experiments.Contains($_) })
+            Build = & $val 'BUILD' ''
             Extra = & $val 'EXTRA' ''; Run = & $val 'RUN' ''
         })
 }
@@ -664,6 +665,8 @@ function Get-More {
 # Los argumentos del lanzador (`flags`: -PreloadOnly u otros) con los interruptores de -More.
 function Get-LaunchArgs([string[]]$flags) {
     $a = @($flags)
+    # BUILD=diag en defeat-claude.txt: con ese perfil elegido, la versión con diagnóstico.
+    if ($script:preset -eq 'claude' -and [string]$presets['claude']['Build'] -eq 'diag') { $a += @('-Build', 'diag') }
     $sw = Get-More
     if ($sw) { $a += @('-More', "`"$sw`"") }
     ($a -join ' ').Trim()
