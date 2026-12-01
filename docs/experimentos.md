@@ -104,6 +104,13 @@ antes al tope y espera más; **lo que frena ahora es la tarjeta**, o porque trab
 porque se queda parada dentro de la cola esperando señales (17-18 por frame puestas detrás de los vuelos, 7-8
 esperas de valores de memoria). Cuadra con que Series S a 720 dé +50 % de fps. `medidores` dice cuál de las dos es.
 
+### Novedades de VIctory-NVIDIA revisadas (1-12-2026)
+
+- **Carrera del `insertq`** (#2393, #2585): un hilo que ya había disparado la excepción del `insertq` original llegaba al manejador cuando otro ya lo había sustituido; el manejador no reconocía el salto y el juego se cerraba (0xc000001d). Portado (`bf6d242`): se apunta cada sustitución y un fallo tardío en una de ellas vuelve a ejecutar el sitio; el stub se vacía de la caché antes del salto. Ellos apagaron el parche por defecto; aquí sigue a petición (`insertq`), ahora con el arreglo.
+- **Expulsión de slots**: `1de7f34f` arregla un fallo que ellos introdujeron con la clave de `Made` en `slots_showing`; aquí no hay esa clave, no aplica. El PR #3750 (la búsqueda fuera del hilo que envía, ~940 líneas) no se porta: en nuestras partidas la expulsión casi no libera nada (Tanda F: 6 texturas, 4 MB, en toda la partida; de ~24.000 inactivas, todas "no expulsables" por elegirse por índice). Para medir rendimiento se apaga (`DEFEAT_SLOT_EVICT=0`).
+- **Confirman lo nuestro**: quitan de sus valores por defecto la copia de vuelta por clases (cabezas rotas) y el renderer port (leer por el bus: 3 fps).
+- **FSR**: ya usamos el SDK v2.4.0 (generación de frames 4.0.2, la última). FSR 4.1 es solo el escalado y solo en tarjetas AMD.
+
 ## Descartados, y por qué
 
 | Experimento | Motivo |
