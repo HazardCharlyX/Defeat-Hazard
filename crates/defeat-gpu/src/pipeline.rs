@@ -916,9 +916,18 @@ pub(crate) extern "system" fn create_precompiled_graphics(
         // SAFETY: the title's out pointer.
         unsafe { *out = std::ptr::null() };
     }
-    let Some(w) = words::<13>(desc) else {
-        missed(0x1c8, "description unreadable");
-        return E_INVALIDARG;
+    // The title's producer copies 0x108 bytes (33 words) into each graphics node: two
+    // (code, length, map, length) records at words 5 and 9, and five more from word 13 on, where
+    // mesh pipelines keep their programs. Read 13 words if 33 are not readable.
+    let w: Vec<u64> = match words::<33>(desc) {
+        Some(w) => w.to_vec(),
+        None => match words::<13>(desc) {
+            Some(w) => w.to_vec(),
+            None => {
+                missed(0x1c8, "description unreadable");
+                return E_INVALIDARG;
+            }
+        },
     };
     let block = |at: usize, most: u64| -> Option<Vec<u8>> {
         let (address, size) = (w[at], w[at + 1]);
@@ -928,13 +937,32 @@ pub(crate) extern "system" fn create_precompiled_graphics(
         let mut bytes = vec![0u8; size as usize];
         crate::host::read_into(address as *const u8, &mut bytes).then_some(bytes)
     };
-    let Some(regs) = block(1, 0x1000) else {
+    let Some(mut regs) = block(1, 0x1000) else {
         missed(0x1c8, "register block unreadable");
         return E_INVALIDARG;
     };
     let mut geometry: Option<Arc<Shader>> = None;
     let mut pixel: Option<Arc<Shader>> = None;
-    for at in [5, 9] {
+    // The extended records (word 13 on) are read only when the first two give no geometry
+    // program: a caller with the 13-word description has other bytes there. Such a record is
+    // taken whole or not at all: code and map addresses, sane lengths, a readable map.
+    let extended = |at: usize| -> bool {
+        let r = &w[at..at + 4];
+        let mut marker = [0u8; 4];
+        r[0] >= 0x10000
+            && (crate::precompiled::HEAD as u64..=8 << 20).contains(&r[1])
+            && r[2] >= 0x10000
+            && (4..=8 << 20).contains(&r[3])
+            && crate::host::read_into(r[2] as *const u8, &mut marker)
+    };
+    let mut places = vec![5, 9];
+    let first_two_geometry = [5usize, 9].iter().any(|&at| {
+        w[at] != 0 && matches!(precompiled(&w, at, &["Vs", "Ms"]), Some(("Vs" | "Ms", _)))
+    });
+    if !first_two_geometry && w.len() == 33 {
+        places.extend((13..33).step_by(4).filter(|&at| extended(at)));
+    }
+    for at in places {
         if w[at] == 0 {
             continue;
         }
@@ -970,6 +998,14 @@ pub(crate) extern "system" fn create_precompiled_graphics(
         return E_NOTIMPL;
     };
     let mesh = geometry.stage == "mesh";
+    // Mesh pipelines of the 33-word description: some register blocks carry 21 more dwords before
+    // the common state (cable, terrain and character meshes; from Whiplash-NVIDIA).
+    if mesh && w.len() == 33 && matches!(regs.len(), 0x1e0 | 0x1e8 | 0x1f0) {
+        let word = |i: usize| u32::from_le_bytes(regs[i * 4..i * 4 + 4].try_into().unwrap_or_default());
+        if word(60) == 0x0008_0000 && (word(61) & !3) == 0x0020_1a40 && word(93) == 0x0010_0000 {
+            regs.drain(..21 * 4);
+        }
+    }
     // Mesh programs read no input layout.
     let layout = if mesh { Vec::new() } else { block(3, 0x4000).unwrap_or_default() };
     let mut shaders = vec![geometry];
