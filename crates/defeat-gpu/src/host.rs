@@ -11924,6 +11924,10 @@ impl Host {
             format
         };
         let (width, height) = (desc.Width as u32, desc.Height);
+        // Held until this present is done. Every path that presents again (`present_planes` with
+        // the first plane alone) lets the guard itself go first: dropping `presenter`, a
+        // reference into it, did not, and the call waited on itself (a hang at the first
+        // two-plane present with the composer made aside, 2026-12-01).
         let mut presentation = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         let Presentation { presenter, retry } = &mut *presentation;
         if presenter.is_none() {
@@ -11940,14 +11944,14 @@ impl Host {
         if planes.is_some() && p.composer.is_none() {
             let Some(made) = composer_for(self, format) else {
                 // Being made aside: the first plane alone meanwhile.
-                drop(presenter);
+                drop(presentation);
                 return self.present_planes(texture, state_u32, None, frame, video);
             };
             match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
-                    drop(presenter);
+                    drop(presentation);
                     return self.present_planes(texture, state_u32, None, frame, video);
                 }
             }
@@ -11995,14 +11999,14 @@ impl Host {
         if planes.is_some() && p.composer.is_none() {
             let Some(made) = composer_for(self, format) else {
                 // Being made aside: the first plane alone meanwhile.
-                drop(presenter);
+                drop(presentation);
                 return self.present_planes(texture, state_u32, None, frame, video);
             };
             match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
-                    drop(presenter);
+                    drop(presentation);
                     return self.present_planes(texture, state_u32, None, frame, video);
                 }
             }
@@ -12062,7 +12066,7 @@ impl Host {
                     ) {
                         copy.close();
                         drop(back);
-                        drop(presenter);
+                        drop(presentation);
                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
                         return self.present_planes(texture, state_u32, None, frame, video);
                     }
