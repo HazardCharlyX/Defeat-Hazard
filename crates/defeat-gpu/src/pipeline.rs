@@ -959,7 +959,12 @@ pub(crate) extern "system" fn create_precompiled_graphics(
     let first_two_geometry = [5usize, 9].iter().any(|&at| {
         w[at] != 0 && matches!(precompiled(&w, at, &["Vs", "Ms"]), Some(("Vs" | "Ms", _)))
     });
-    if !first_two_geometry && w.len() == 33 {
+    // `DEFEAT_PRECOMPILED_MESH=1` only: made so (run_S_precomp_mallas), the mesh pipelines drew
+    // characters without their bodies and blocks of garbage, so some of their state is read
+    // wrong; Whiplash-NVIDIA keeps this behind an opt-in too.
+    static MESH: OnceLock<bool> = OnceLock::new();
+    let mesh_on = *MESH.get_or_init(|| std::env::var_os("DEFEAT_PRECOMPILED_MESH").is_some_and(|v| v == "1"));
+    if mesh_on && !first_two_geometry && w.len() == 33 {
         places.extend((13..33).step_by(4).filter(|&at| extended(at)));
     }
     for at in places {
