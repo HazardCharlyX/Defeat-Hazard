@@ -944,16 +944,17 @@ pub(crate) extern "system" fn create_precompiled_graphics(
     let mut geometry: Option<Arc<Shader>> = None;
     let mut pixel: Option<Arc<Shader>> = None;
     // The extended records (word 13 on) are read only when the first two give no geometry
-    // program: a caller with the 13-word description has other bytes there. Such a record is
-    // taken whole or not at all: code and map addresses, sane lengths, a readable map.
-    let extended = |at: usize| -> bool {
+    // program: a caller with the 13-word description has other bytes there. An all-zero record
+    // is an unused slot; any other must name code (an address, a sane length), else the whole
+    // pipeline is refused, as on Whiplash-NVIDIA: made without one of its programs (a mesh
+    // pipeline without its pixel program, run_S_mallas_skip21) it drew depth and no colour, and
+    // characters lost their bodies. The record's map (words 2 and 3) is not read here.
+    let extended = |at: usize| -> Option<bool> {
         let r = &w[at..at + 4];
-        let mut marker = [0u8; 4];
-        r[0] >= 0x10000
-            && (crate::precompiled::HEAD as u64..=8 << 20).contains(&r[1])
-            && r[2] >= 0x10000
-            && (4..=8 << 20).contains(&r[3])
-            && crate::host::read_into(r[2] as *const u8, &mut marker)
+        if r.iter().all(|&x| x == 0) {
+            return Some(false);
+        }
+        (r[0] >= 0x10000 && (crate::precompiled::HEAD as u64..=8 << 20).contains(&r[1])).then_some(true)
     };
     let mut places = vec![5, 9];
     let first_two_geometry = [5usize, 9].iter().any(|&at| {
@@ -965,7 +966,16 @@ pub(crate) extern "system" fn create_precompiled_graphics(
     static MESH: OnceLock<bool> = OnceLock::new();
     let mesh_on = *MESH.get_or_init(|| std::env::var_os("DEFEAT_PRECOMPILED_MESH").is_some_and(|v| v == "1"));
     if mesh_on && !first_two_geometry && w.len() == 33 {
-        places.extend((13..33).step_by(4).filter(|&at| extended(at)));
+        for at in (13..33).step_by(4) {
+            match extended(at) {
+                Some(true) => places.push(at),
+                Some(false) => {}
+                None => {
+                    missed(0x1c8, "invalid extended native shader record");
+                    return E_NOTIMPL;
+                }
+            }
+        }
     }
     for at in places {
         if w[at] == 0 {
@@ -1035,7 +1045,9 @@ pub(crate) extern "system" fn create_precompiled_graphics(
     shaders.extend(pixel);
     static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    if made <= 4 || made.is_power_of_two() {
+    static MESHES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let first_meshes = mesh && MESHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16;
+    if made <= 4 || made.is_power_of_two() || first_meshes {
         tracing::info!(
             made,
             stages = ?shaders.iter().map(|s| s.stage).collect::<Vec<_>>(),
