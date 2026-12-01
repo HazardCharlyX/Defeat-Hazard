@@ -190,6 +190,13 @@ unsafe fn patch_to_stub(at: usize, was: [u8; 5], make: impl Fn(usize) -> Option<
     // SAFETY: inside the memory made for it, which nothing runs yet; then the title's code.
     unsafe {
         std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
+        // The stub's bytes are seen by every processor before any thread can jump to them
+        // (from VIctory-NVIDIA #2585).
+        windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            stub as *const core::ffi::c_void,
+            body.len(),
+        );
         *used += body.len().next_multiple_of(16);
         patch(at, was, jump)
     }
@@ -267,6 +274,22 @@ fn with_patch(word: u128, at: usize, patch: &[u8]) -> Option<u128> {
 /// protection for the page's own.
 static PATCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Every replacement made ([`patch`]): its place and the bytes put there.
+static INSTALLED: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether the bytes at `at` are, now, a replacement of ours put there: a fault raised by the
+/// console instruction that stood there before, and dispatched after another thread replaced
+/// it (a late fault). The faulting thread then runs the place again: the replacement now.
+/// Unhandled, such a fault ended the run with 0xc000001d (trustno1-coder/VIctory-NVIDIA #2393,
+/// fixed there by #2585, from which this is taken).
+fn ours_now(at: usize, code: &[u8]) -> bool {
+    INSTALLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(place, bytes)| *place == at && code.starts_with(bytes))
+}
+
 /// Replaces the bytes at `at`, which are `was`, by `patch`, in one store that other threads
 /// see whole: whether they are replaced now (not where they cross 16 aligned bytes, or the page
 /// cannot be written).
@@ -308,6 +331,12 @@ unsafe fn patch<const N: usize>(at: usize, was: [u8; N], patch: [u8; N]) -> bool
             }
             now = there;
         };
+        if done {
+            let mut installed = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+            if !installed.iter().any(|(place, bytes)| *place == at && bytes[..] == patch[..]) {
+                installed.push((at, patch.to_vec()));
+            }
+        }
         VirtualProtect(word.cast(), 16, old, &mut old);
         FlushInstructionCache(GetCurrentProcess(), word.cast(), 16);
         done
@@ -471,7 +500,13 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     };
     // SAFETY: `n` bytes at `rip` are readable.
     let code = unsafe { std::slice::from_raw_parts(rip as *const u8, n) };
-    let Some((what, len)) = decode::decode(code) else { return 0 };
+    let Some((what, len)) = decode::decode(code) else {
+        // A late fault at a place another thread has replaced meanwhile: run it again.
+        if ours_now(rip, code) {
+            return CONTINUE_EXECUTION;
+        }
+        return 0;
+    };
     let len_insn = len;
     static SEEN: std::sync::Mutex<Vec<std::mem::Discriminant<ConsoleOnly>>> = std::sync::Mutex::new(Vec::new());
     if let Ok(mut seen) = SEEN.lock()
@@ -654,6 +689,33 @@ mod tests {
         assert_eq!(new.to_le_bytes(), [1, 2, 3, 4, 5, 6, 7, 0xf3, 0x90, 0x90, 11, 12, 13, 14, 15, 16]);
         assert!(with_patch(word, 0x100d, &[0; 3]).is_some());
         assert!(with_patch(word, 0x100e, &[0; 3]).is_none(), "crosses into the next sixteen");
+    }
+
+    /// A late fault: a thread raised the fault of a console instruction that another thread
+    /// has replaced since. At the replacement it runs again (trustno1-coder/VIctory-NVIDIA
+    /// #2393); bytes that are not a replacement of ours stay a fault.
+    #[test]
+    fn a_late_fault_at_a_replaced_place_runs_it_again() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        // SAFETY: memory of our own, read within its page.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE).cast::<u8>();
+            assert!(!page.is_null());
+            // A jump of 5 bytes where an insertq of 6 stood, its last byte left.
+            let replaced = [0xe9, 0x10, 0x20, 0x30, 0x40, 0x10];
+            std::ptr::copy_nonoverlapping(replaced.as_ptr(), page.add(32), replaced.len());
+            let at = page as usize + 32;
+            let mut context: CONTEXT = std::mem::zeroed();
+            context.Rip = at as u64;
+            assert_eq!(emulate(&mut context), 0, "not ours yet: still a fault");
+            INSTALLED.lock().unwrap().push((at, replaced[..5].to_vec()));
+            assert_eq!(emulate(&mut context), CONTINUE_EXECUTION);
+            assert_eq!(context.Rip, at as u64, "the place runs again, not past it");
+            // Ours at another place: still a fault here.
+            context.Rip = at as u64 + 1;
+            assert_eq!(emulate(&mut context), 0);
+            VirtualFree(page.cast(), 0, MEM_RELEASE);
+        }
     }
 
     /// `monitorx; mwaitx; ret` in a page of its own: each is replaced at its first fault,
