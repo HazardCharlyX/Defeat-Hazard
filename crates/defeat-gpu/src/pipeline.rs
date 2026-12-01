@@ -1005,11 +1005,29 @@ pub(crate) extern "system" fn create_precompiled_graphics(
     let mesh = geometry.stage == "mesh";
     // Mesh pipelines of the 33-word description: some register blocks carry 21 more dwords before
     // the common state (cable, terrain and character meshes; from Whiplash-NVIDIA).
+    // The first blocks of each kind are logged as dwords (to place the common state in mesh
+    // blocks, whose sizes differ from the vertex ones: 0x1d0 in run_S_precomp_mallas, against
+    // 0x17c to 0x184).
+    {
+        static SHOWN: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+        if SHOWN[usize::from(mesh)].fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+            let dwords: Vec<String> = regs.chunks_exact(4).map(|c| format!("{:08x}", u32::from_le_bytes([c[0], c[1], c[2], c[3]]))).collect();
+            tracing::info!(mesh, bytes = regs.len(), words = w.len(), dwords = %dwords.join(" "), "precompiled graphics register block");
+        }
+    }
     if mesh && w.len() == 33 && matches!(regs.len(), 0x1e0 | 0x1e8 | 0x1f0) {
         let word = |i: usize| u32::from_le_bytes(regs[i * 4..i * 4 + 4].try_into().unwrap_or_default());
         if word(60) == 0x0008_0000 && (word(61) & !3) == 0x0020_1a40 && word(93) == 0x0010_0000 {
             regs.drain(..21 * 4);
         }
+    }
+    // `DEFEAT_PRECOMPILED_MESH_SKIP=<dwords>`: that many dwords taken off the front of every mesh
+    // register block not already shortened (the experiment for blocks of other sizes: 21 would
+    // bring 0x1d0 to the vertex blocks' 0x17c).
+    static MESH_SKIP: OnceLock<usize> = OnceLock::new();
+    let skip = *MESH_SKIP.get_or_init(|| std::env::var("DEFEAT_PRECOMPILED_MESH_SKIP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
+    if mesh && skip > 0 && !matches!(regs.len(), 0x1e0 | 0x1e8 | 0x1f0) && regs.len() > skip * 4 + 0x100 {
+        regs.drain(..skip * 4);
     }
     // Mesh programs read no input layout.
     let layout = if mesh { Vec::new() } else { block(3, 0x4000).unwrap_or_default() };
