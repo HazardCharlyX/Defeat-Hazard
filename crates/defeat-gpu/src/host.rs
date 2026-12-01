@@ -7105,6 +7105,9 @@ impl Host {
                 }
                 None => crate::watch::ask_once(&batch.ranges),
             }
+            // The view memory its lists refresh, guarded in one go (`crate::watch::guard_ahead`):
+            // the refreshes then find it published.
+            crate::watch::guard_ahead(&guarded_refreshes(runs));
             split.part(0);
             stage.next("submit: title bytes under flights' writes");
             // Behind flights: the title wrote memory that a flight's shaders
@@ -9537,6 +9540,23 @@ static ASKED_FIRST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atom
 /// heaps' records with the slots after it (15), the lists sent (5).
 static SEND_SPLIT: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
 
+/// The ranges `(start, end)` the steps of `runs` refresh of copies of view memory, which they guard
+/// ([`crate::shadow::Shadow::guarded_copy`]): what [`crate::watch::guard_ahead`] guards in one go
+/// (from readmet3xt-lab/foxhound dd8c48ab).
+fn guarded_refreshes(runs: &[&HostList]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for list in runs {
+        for step in &list.deferred().copies {
+            if let Step::Refresh(shadow, at, len) = step
+                && shadow.guarded_copy()
+            {
+                out.push((*at, *at + *len));
+            }
+        }
+    }
+    out
+}
+
 /// Counts into [`SPLIT`], or [`SEND_SPLIT`].
 struct Split(std::cell::Cell<std::time::Instant>, &'static [std::sync::atomic::AtomicU64; 16]);
 
@@ -11430,9 +11450,12 @@ impl Meter {
                         "the texture queue's room: {used} MB in use - {blocks} MB free in texture blocks + {buffers} MB kept for \
                          card copies of title buffers + {targets} MB kept for render targets = {weighed} MB against a line of \
                          {line} MB ({:.1} % of a budget of {budget} MB; {effective} MB after face headroom, {filled} MB in texture \
-                         copies): {}",
+                         copies): {}; since the start {} textures let in for want of room as a hole of the blocks had                          their place, {} found none (DEFEAT_TEXTURE_HOLES={})",
                         line as f64 * 100.0 / budget.max(1) as f64,
-                        if weighed < effective { "room" } else { "no room, new textures wait" }
+                        if weighed < effective { "room" } else { "no room, new textures wait" },
+                        crate::pool::HOLES_USED[0].load(Ordering::Relaxed),
+                        crate::pool::HOLES_USED[1].load(Ordering::Relaxed),
+                        u8::from(crate::pool::holes_when_full())
                     );
                 }
                 // What the card's memory holds, by what made it, as far as
@@ -11789,6 +11812,68 @@ impl Meter {
     }
 }
 
+/// The composer for two planes in `format`, made on a thread of ours so that the present thread
+/// never waits in the driver for it ([`composer_aside_on`]): `None` while it is being made (the
+/// first plane is shown alone meanwhile), then what was made, once. Port of VIctory-NVIDIA
+/// 5dde8828 (101Leafy) by way of readmet3xt-lab/foxhound c0409525.
+fn composer_aside(format: DXGI_FORMAT) -> Option<Result<crate::compose::Composer, String>> {
+    type Slot = Option<(i32, Option<Result<crate::compose::Composer, String>>)>;
+    static SLOT: Mutex<Slot> = Mutex::new(None);
+    let make = move || {
+        let hdr = crate::hdr::told() && format == DXGI_FORMAT_R10G10B10A2_UNORM;
+        let made = host()
+            .ok_or_else(|| "no host".to_string())
+            .and_then(|host| crate::compose::Composer::new(host, format, hdr).map_err(|e| e.to_string()));
+        let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((f, kept)) = slot.as_mut()
+            && *f == format.0
+            && kept.is_none()
+        {
+            *kept = Some(made);
+        }
+    };
+    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    match slot.as_mut() {
+        Some((f, kept)) if *f == format.0 => {
+            let made = kept.take();
+            if made.is_some() {
+                *slot = None;
+            }
+            made
+        }
+        _ => {
+            *slot = Some((format.0, None));
+            drop(slot);
+            let _ = std::thread::Builder::new().name("defeat-composer".into()).spawn(make);
+            None
+        }
+    }
+}
+
+/// Whether the two-plane composer is made aside ([`composer_aside`]): `DEFEAT_COMPOSER_ASIDE=1`
+/// yes, `=0` no; unset: with frame generation (`DEFEAT_FRAMEGEN=1` or `DEFEAT_FSR_FRAMEGEN=1`),
+/// whose present, with a pipeline made on its thread, stayed at 14 fps for the rest of the run in
+/// VIctory-NVIDIA's measures (foxhound's: the present call ~67 ms a frame).
+fn composer_aside_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("DEFEAT_COMPOSER_ASIDE").ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => ["DEFEAT_FRAMEGEN", "DEFEAT_FSR_FRAMEGEN"].iter().any(|k| std::env::var(k).is_ok_and(|v| v.trim() == "1")),
+    })
+}
+
+/// The two-plane composer for `format`: made aside ([`composer_aside_on`], `None` while it is
+/// being made) or here.
+fn composer_for(host: &Host, format: DXGI_FORMAT) -> Option<Result<crate::compose::Composer, String>> {
+    if composer_aside_on() {
+        composer_aside(format)
+    } else {
+        let hdr = crate::hdr::told() && format == DXGI_FORMAT_R10G10B10A2_UNORM;
+        Some(crate::compose::Composer::new(host, format, hdr).map_err(|e| e.to_string()))
+    }
+}
+
 impl Host {
     /// Shows `texture`, which is in `state` (a host state) and stays in it,
     /// as frame `frame` (saved if captures are on). `None` if nothing was
@@ -11853,7 +11938,12 @@ impl Host {
         let state_u32 = state;
         let p = presenter.as_mut()?;
         if planes.is_some() && p.composer.is_none() {
-            match crate::compose::Composer::new(self, format, crate::hdr::told() && format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+            let Some(made) = composer_for(self, format) else {
+                // Being made aside: the first plane alone meanwhile.
+                drop(presenter);
+                return self.present_planes(texture, state_u32, None, frame, video);
+            };
+            match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
@@ -11903,7 +11993,12 @@ impl Host {
             p.show_space(space);
         }
         if planes.is_some() && p.composer.is_none() {
-            match crate::compose::Composer::new(self, format, crate::hdr::told() && format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+            let Some(made) = composer_for(self, format) else {
+                // Being made aside: the first plane alone meanwhile.
+                drop(presenter);
+                return self.present_planes(texture, state_u32, None, frame, video);
+            };
+            match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");

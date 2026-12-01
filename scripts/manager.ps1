@@ -40,6 +40,7 @@ $experiments = [ordered]@{
     insertq  = @{ Name = 'Parche de insertq'; Switches = 'DEFEAT_PATCH_INSERTQ=1'; Text = 'La instrucción de consola que salta unas 2.200 veces por segundo se cambia por un salto a código equivalente, en vez de emularla cada vez.' }
     precomp  = @{ Name = 'Pipelines precompiladas'; Switches = 'DEFEAT_PRECOMPILED=1'; Text = 'Las pipelines que el juego pide como código de consola ya compilado (0x1c8 gráficas y 0x218 de cálculo) se crean con los shaders de su propio paquete, en vez de quedarse sin ellas: dibujos que antes faltaban. De Whiplash-NVIDIA. La primera vez se construye un índice (~20 s).' }
     precompcs = @{ Name = 'Pipelines precompiladas (solo cálculo)'; Switches = 'DEFEAT_PRECOMPILED=compute'; Text = 'Lo mismo pero solo las de cálculo (0x218): para aislar un fallo de imagen de las gráficas. No combinar con la anterior.' }
+    huecos   = @{ Name = 'Texturas en los huecos de VRAM'; Switches = 'DEFEAT_TEXTURE_HOLES=1'; Text = 'Cuando no hay sitio para más texturas, las que caben en un hueco libre de los bloques ya hechos se cargan igualmente: no suben la VRAM usada (en Series S había ~1,7 GB de huecos mientras las texturas esperaban). De foxhound. Sin probar.' }
     vramscratch = @{ Name = 'Constantes en la VRAM'; Switches = 'DEFEAT_SCRATCH_VRAM=1'; Text = 'Las constantes y datos de dibujo que los shaders leen cada frame van a la VRAM (GPU upload heaps, necesita Resizable BAR) en vez de a la RAM del PC: la tarjeta no las lee por PCIe.' }
     hdr      = @{ Name = 'HDR'; Switches = 'DEFEAT_HDR=1'; Text = 'Le dice al juego que hay HDR (con el brillo de tu monitor) y la ventana lo muestra en HDR10, con los menús encima a 203 nits. Necesita "Usar HDR" activado en Windows. Probado en Series S y en Series X a 4K. Al empezar, el juego puede pedir pulsar A en una pantalla de HDR.' }
     medidores = @{ Name = 'Medir tarjeta y RAM'; Switches = 'DEFEAT_SIDE_METERS=1'; Text = 'Solo medición: mientras juegas, nvidia-smi apunta lo ocupada que está la tarjeta de verdad typeperf si Windows lee memoria del disco y nvidia-smi dmon el tráfico por PCIe (last-run-gpu.csv, last-run-ram.csv y last-run-pcie.txt).' }
@@ -57,6 +58,10 @@ $presets = [ordered]@{
     recomendado = @{ Title = 'Recomendado'; Badge = 'EL TUYO'; Icon = [string][char]0x2605
         Text = 'Series X a 1440 con DLSS Calidad, sin generación de frames. El equilibrio de siempre.'
         Console = 'x'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias') }
+    dani = @{ Title = 'Dani Test'; Badge = 'RTX 50'; Icon = [string][char]0x2605
+        Text = 'Series S con DLSS Calidad, modelo M (DLSS 4.5) y DLSS Frame Generation 4x (RTX 50, Streamline 2.14.16), con todo lo que ha mejorado el rendimiento: texturas fuera del pool, write watch adelantado, envío en dos hilos, texturas cada 64 frames, huecos en el hilo de envío, insertq, pipelines precompiladas y sin expulsión de slots. Sin HDR. Precarga los shaders antes.'
+        Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '4'; Fps = '1000'; Exp = @('propias', 'askfirst', 'split', 'hash64', 'offline', 'insertq', 'precomp')
+        Extra = 'DEFEAT_DLSS_PRESET=m DEFEAT_SLOT_EVICT=0' }
     rendimiento = @{ Title = 'Máximo rendimiento'; Badge = 'MÁS FPS'; Icon = [string][char]0x26A1
         Text = 'Series S a 720 con DLSS Calidad. El más fluido: 36 fps medidos en una RTX 3080.'
         Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias') }

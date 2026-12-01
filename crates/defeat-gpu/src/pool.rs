@@ -1039,6 +1039,33 @@ fn give_back_to(texture: &ID3D12Resource, piece: Piece, small: u64, to: &'static
 /// the blocks stayed at 4.9 GB and the card at 9.6 GB of an 8.7 GB budget,
 /// GPU-bound at 15.7 fps. A texture of its own gives its bytes back when it
 /// goes.
+/// Whether a texture of about `len` bytes would find a place in free space of the texture
+/// blocks already made, with no block made for it: such a texture adds nothing to the card's
+/// memory in use (`DEFEAT_TEXTURE_HOLES=1`, [`holes_when_full`]). Of a texture that goes to the
+/// blocks at all ([`pool_most`], at most half a block).
+pub(crate) fn hole_for(len: u64) -> bool {
+    if !on() || len == 0 || len > BLOCK / 2 || pool_most().is_some_and(|most| len > most) {
+        return false;
+    }
+    let pool = lock(&TEXTURES);
+    pool.blocks.iter().flatten().any(|b| b.free.fits(len, 64 << 10))
+}
+
+/// Textures let in for want of room because a hole of the texture blocks had their place, and
+/// those that found none ([`hole_for`]).
+pub(crate) static HOLES_USED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether a texture held back for want of room is let in when free space of the texture
+/// blocks already made has its place (`DEFEAT_TEXTURE_HOLES=1`; off by default). "No room"
+/// weighs the card's memory in use, which a texture put in a block already made does not
+/// change; run_S_vramscratch said "no room, new textures wait" with 1,754 MB free in texture
+/// blocks. The idea of readmet3xt-lab/foxhound 97f379ee (there for textures that went to the
+/// PC's memory, here for those that wait).
+pub(crate) fn holes_when_full() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DEFEAT_TEXTURE_HOLES").is_some_and(|v| v == "1"))
+}
+
 fn pool_most() -> Option<u64> {
     static MOST: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| {

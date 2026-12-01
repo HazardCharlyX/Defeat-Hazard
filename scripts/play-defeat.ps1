@@ -237,6 +237,8 @@ if ($FrameGen -and $fg -eq 'fsr') {
     # Series X without DLSS it stays off: the title's own upscaling, which it needs, takes Series S sizes only.
     $fx = if ($env:DEFEAT_FIDELITYFX_DIR) { $env:DEFEAT_FIDELITYFX_DIR } else { Join-Path $repo 'amd-sdk\FidelityFX\bin' }
     $settings.DEFEAT_FSR_FRAMEGEN = '1'; $settings.DEFEAT_FIDELITYFX_DIR = $fx; $settings.DEFEAT_FRAMEGEN_X = '2'
+    # The cutscenes' letterbox bars: frame generation kept inside the picture, bars cleared (foxhound 9e9ea82c).
+    $settings.DEFEAT_FG_RECT = 'auto'; $settings.DEFEAT_FG_BARS_CLEAR = '1'
     if (-not (Test-Path (Join-Path $fx 'amd_fidelityfx_framegeneration_dx12.dll'))) {
         Write-Host "Sin los archivos de FSR 3 de AMD en ${fx}: ejecuta Get-AMD-FSR.cmd una vez (unos 30 MB)." -ForegroundColor DarkYellow
     }

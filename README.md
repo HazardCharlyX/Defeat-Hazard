@@ -39,6 +39,7 @@ que trae Windows; ni el `.exe` ni su icono se suben a git). En **Inicio** se eli
 | Perfil | Para qué |
 |---|---|
 | Recomendado | Series X a 1440, DLSS Calidad, sin generación de frames |
+| Dani Test | Series S, DLSS Calidad con el modelo M (DLSS 4.5) y DLSS Frame Generation 4x (RTX 50), con los interruptores que han mejorado el rendimiento |
 | Máximo rendimiento | Series S a 720 con DLSS Calidad: el más fluido |
 | Mejores gráficos | Series X a 1440 con DLAA |
 | Poca VRAM (8 GB) | Series S con texturas grandes a la mitad y pool compacto (RTX 4060, 5060...) |

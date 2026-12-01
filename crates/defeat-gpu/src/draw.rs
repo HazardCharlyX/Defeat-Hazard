@@ -3821,6 +3821,13 @@ impl State {
                         // while hundreds of MiB were still under the hard
                         // ceiling. The window bounds the total per 5 s.
                         && first_upload_reserve(reserve, memory, reserve);
+                    // Or a hole of the texture blocks already made has its place: the card's
+                    // memory in use does not grow (`DEFEAT_TEXTURE_HOLES=1`).
+                    if !first_upload && crate::pool::holes_when_full() {
+                        let fits = rest(6, || crate::pool::hole_for(reserve));
+                        crate::pool::HOLES_USED[usize::from(!fits)].fetch_add(1, Ordering::Relaxed);
+                        first_upload = fits;
+                    }
                     if !first_upload {
                         refused += 1;
                         outcome(slot_outcome::HELD);
