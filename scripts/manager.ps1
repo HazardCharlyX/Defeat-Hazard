@@ -59,9 +59,9 @@ $presets = [ordered]@{
         Text = 'Series X a 1440 con DLSS Calidad, sin generación de frames. El equilibrio de siempre.'
         Console = 'x'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias') }
     dani = @{ Title = 'Dani Test'; Badge = 'RTX 50'; Icon = [string][char]0x2605
-        Text = 'Series S con DLSS Calidad, modelo M (DLSS 4.5) y DLSS Frame Generation 4x (RTX 50, Streamline 2.14.16), con todo lo que ha mejorado el rendimiento: texturas fuera del pool, write watch adelantado, envío en dos hilos, texturas cada 64 frames, huecos en el hilo de envío, insertq, pipelines precompiladas y sin expulsión de slots. Sin HDR y sin el renderer port (en la RTX 5070 de Dani la tarjeta se quedaba esperando a la RAM del PC: de 5 a ~30 fps). Precarga los shaders antes.'
+        Text = 'Series S con DLSS Calidad, modelo M (DLSS 4.5) y DLSS Frame Generation 4x (RTX 50, Streamline 2.14.16), con todo lo que ha mejorado el rendimiento: texturas fuera del pool, write watch adelantado, envío en dos hilos, texturas cada 64 frames, huecos en el hilo de envío, insertq, pipelines precompiladas y sin expulsión de slots. Sin HDR y sin el renderer port (en la RTX 5070 de Dani la tarjeta se quedaba esperando a la RAM del PC: de 5 a ~30 fps). Las texturas se quedan en el 85 % del presupuesto de VRAM (no el 90): en la ciudad la VRAM se llenaba y la generación de frames dejaba de dar frames. Precarga los shaders antes.'
         Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '4'; Fps = '1000'; Exp = @('propias', 'askfirst', 'split', 'hash64', 'offline', 'insertq', 'precomp')
-        Extra = 'DEFEAT_DLSS_PRESET=m DEFEAT_SLOT_EVICT=0 DEFEAT_PORT_CONSTANTS=0 DEFEAT_PORT_CBV=0' }
+        Extra = 'DEFEAT_DLSS_PRESET=m DEFEAT_SLOT_EVICT=0 DEFEAT_PORT_CONSTANTS=0 DEFEAT_PORT_CBV=0 DEFEAT_TEXTURE_ROOM_PERCENT=85' }
     rendimiento = @{ Title = 'Máximo rendimiento'; Badge = 'MÁS FPS'; Icon = [string][char]0x26A1
         Text = 'Series S a 720 con DLSS Calidad. El más fluido: 36 fps medidos en una RTX 3080.'
         Console = 's'; Res = '1440'; Dlss = 'quality'; Fg = '0'; Fps = '1000'; Exp = @('propias') }
